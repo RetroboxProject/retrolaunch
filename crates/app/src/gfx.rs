@@ -1,7 +1,7 @@
-//! Backend gráfico SDL2: formas redondeadas antialiasadas (tiny-skia, cacheadas
-//! como texturas 9-slice y teñidas con color-mod), texto (fontdue + caché de
-//! glifos), iconos vectoriales, imágenes cargadas en hilos y fondo del tema.
-//! Todo en píxeles físicos; las vistas escalan con `k` (alto / 720).
+//! SDL2 graphics backend: antialiased rounded shapes (tiny-skia, cached
+//! as 9-slice textures and tinted with color-mod), text (fontdue + glyph
+//! cache), vector icons, images loaded on threads and the theme background.
+//! Everything in physical pixels; views scale with `k` (height / 720).
 
 use crate::geom::{pt, Pt, Rect};
 use retrolaunch_theme::{Background, BackgroundKind, Color};
@@ -20,7 +20,7 @@ pub enum FontId {
     Bold,
 }
 
-#[allow(dead_code)] // Play lo usará el botón de lanzar
+#[allow(dead_code)] // Play will be used by the launch button
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Icon {
     Apps,
@@ -34,7 +34,7 @@ pub enum Icon {
     Dashboard,
 }
 
-#[allow(dead_code)] // Cover: para fondos/carátulas a sangre
+#[allow(dead_code)] // Cover: for full-bleed backgrounds/box art
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fit {
     Contain,
@@ -113,7 +113,7 @@ fn white_paint<'a>() -> sk::Paint<'a> {
     p
 }
 
-/// Convierte la cobertura (alfa) de un pixmap en RGBA blanco con ese alfa.
+/// Converts a pixmap's coverage (alpha) into white RGBA with that alpha.
 fn white_from_alpha(pm: &sk::Pixmap) -> Vec<u8> {
     pm.data().chunks_exact(4).flat_map(|p| [255, 255, 255, p[3]]).collect()
 }
@@ -166,7 +166,7 @@ fn box_blur_alpha(buf: &mut [u8], w: usize, h: usize, radius: usize) {
 
 impl Gfx {
     pub fn new(canvas: Canvas<Window>, regular: Vec<u8>, bold: Vec<u8>) -> Result<Self, String> {
-        // El creador de texturas vive todo el programa: se filtra para tener texturas 'static.
+        // The texture creator lives for the whole program: it is leaked to get 'static textures.
         let tc: &'static TextureCreator<WindowContext> = Box::leak(Box::new(canvas.texture_creator()));
         let load = |d: Vec<u8>| fontdue::Font::from_bytes(d, fontdue::FontSettings::default()).map_err(|e| e.to_string());
         let (tx, rx) = channel();
@@ -231,7 +231,7 @@ impl Gfx {
             if let Some(path) = rrect_path(0.0, 0.0, side as f32, side as f32, r as f32) {
                 pm.fill_path(&path, &white_paint(), sk::FillRule::Winding, sk::Transform::identity(), None);
             }
-            let tex = self.texture_from_rgba(side, side, &white_from_alpha(&pm)).expect("textura");
+            let tex = self.texture_from_rgba(side, side, &white_from_alpha(&pm)).expect("texture");
             self.fills.insert(r, RoundTex { tex, r });
         }
         &self.fills[&r]
@@ -247,7 +247,7 @@ impl Gfx {
                 let stroke = sk::Stroke { width: width as f32, ..Default::default() };
                 pm.stroke_path(&path, &white_paint(), &stroke, sk::Transform::identity(), None);
             }
-            let tex = self.texture_from_rgba(side, side, &white_from_alpha(&pm)).expect("textura");
+            let tex = self.texture_from_rgba(side, side, &white_from_alpha(&pm)).expect("texture");
             self.strokes.insert(key, RoundTex { tex, r });
         }
         &self.strokes[&key]
@@ -309,7 +309,7 @@ impl Gfx {
         self.fill_rrect(Rect::from_center(c, radius * 2.0, radius * 2.0), radius, color);
     }
 
-    /// Línea gruesa con extremos redondos (como una hilera de círculos).
+    /// Thick line with round caps (like a row of circles).
     pub fn line(&mut self, a: Pt, b: Pt, width: f32, color: Color) {
         let len = ((b.x - a.x).powi(2) + (b.y - a.y).powi(2)).sqrt();
         let step = (width / 3.0).max(0.8);
@@ -357,7 +357,7 @@ impl Gfx {
         self.canvas.set_clip_rect(r.map(|r| SRect::new(r.x.floor() as i32, r.y.floor() as i32, r.w.ceil().max(1.0) as u32, r.h.ceil().max(1.0) as u32)));
     }
 
-    // ----------------------------------------------------------------- texto
+    // ----------------------------------------------------------------- text
 
     fn glyph(&mut self, font: FontId, px: u32, c: char) -> &Glyph {
         let key = (font, px, c);
@@ -393,7 +393,7 @@ impl Gfx {
         self.fonts[font as usize].horizontal_line_metrics(px).map_or(px * 1.25, |m| m.new_line_size)
     }
 
-    /// Dibuja una línea con su esquina superior izquierda en `(x, y)`; devuelve el ancho.
+    /// Draws a line with its top-left corner at `(x, y)`; returns the width.
     pub fn text(&mut self, s: &str, font: FontId, px: f32, color: Color, x: f32, y: f32) -> f32 {
         let p = px.round().max(1.0) as u32;
         let ascent = self.fonts[font as usize].horizontal_line_metrics(p as f32).map_or(p as f32 * 0.95, |m| m.ascent);
@@ -417,7 +417,7 @@ impl Gfx {
         pen - x
     }
 
-    /// Texto con anclaje: `ax`/`ay` en 0..1 (0 = izquierda/arriba, .5 = centro, 1 = derecha/abajo).
+    /// Anchored text: `ax`/`ay` in 0..1 (0 = left/top, .5 = center, 1 = right/bottom).
     pub fn text_anchored(&mut self, s: &str, font: FontId, px: f32, color: Color, at: Pt, ax: f32, ay: f32) -> Rect {
         let w = self.text_width(s, font, px);
         let h = self.line_height(font, px);
@@ -449,7 +449,7 @@ impl Gfx {
         w
     }
 
-    /// Párrafo con saltos por palabra; devuelve la altura usada.
+    /// Paragraph with word wrapping; returns the height used.
     pub fn text_wrapped(&mut self, s: &str, font: FontId, px: f32, color: Color, rect: Rect, max_lines: usize) -> f32 {
         let lh = self.line_height(font, px);
         let mut y = rect.y;
@@ -519,7 +519,7 @@ impl Gfx {
                         out.push((p, true));
                     }
                 }
-                // agujero central: se resuelve borrando con el alfa (EvenOdd en la misma ruta)
+                // central hole: resolved by erasing with alpha (EvenOdd in the same path)
                 let mut pb = sk::PathBuilder::new();
                 pb.push_circle(c, c, 3.2 * u);
                 if let Some(p) = pb.finish() {
@@ -529,7 +529,7 @@ impl Gfx {
             Icon::Power => {
                 let c = s / 2.0;
                 let mut pb = sk::PathBuilder::new();
-                // arco de ~300°: aproximado con segmentos
+                // ~300° arc: approximated with segments
                 let r = 8.0 * u;
                 let n = 40;
                 for i in 0..=n {
@@ -620,7 +620,7 @@ impl Gfx {
                 if *fill {
                     pm.fill_path(path, &white_paint(), sk::FillRule::Winding, sk::Transform::identity(), None);
                 } else if icon == Icon::Gear || icon == Icon::Gamepad {
-                    // "agujeros": se borran del icono con un pincel en modo Clear
+                    // "holes": erased from the icon with a Clear-mode brush
                     let mut p = white_paint();
                     p.blend_mode = sk::BlendMode::Clear;
                     pm.fill_path(path, &p, sk::FillRule::Winding, sk::Transform::identity(), None);
@@ -647,10 +647,10 @@ impl Gfx {
         }
     }
 
-    // ------------------------------------------------------------- imágenes
+    // ------------------------------------------------------------- images
 
-    /// Dibuja la imagen si ya está cargada (la pide en segundo plano si no).
-    /// `round` = % del lado corto usado para redondear las esquinas (0 = sin).
+    /// Draws the image if already loaded (requests it in the background otherwise).
+    /// `round` = % of the short side used to round the corners (0 = none).
     pub fn image(&mut self, path: &Path, rect: Rect, fit: Fit, round: u8) -> bool {
         let key: ImgKey = (path.to_path_buf(), round);
         match self.images.get_mut(&key) {
@@ -721,7 +721,7 @@ impl Gfx {
             self.images.insert(d.key, state);
         }
         self.start_loads();
-        // Evicción LRU sencilla.
+        // Simple LRU eviction.
         if self.images.len() > 320 {
             let mut used: Vec<(u64, ImgKey)> = self.images.iter().filter_map(|(k, v)| if let ImgState::Ready { last_used, .. } = v { Some((*last_used, k.clone())) } else { None }).collect();
             used.sort_by_key(|u| u.0);
@@ -739,7 +739,7 @@ impl Gfx {
 
     // ----------------------------------------------------------------- fondo
 
-    /// (Re)genera el fondo del tema cuando cambian tema o tamaño.
+    /// (Re)builds the theme background when theme or size change.
     pub fn build_background(&mut self, bg: &Background, top: Color, bottom: Color, pattern: Color, k: f32, wallpaper: Option<&Path>) {
         let (w, h) = self.size();
         let mut pm = sk::Pixmap::new(w.max(1), h.max(1)).unwrap();
@@ -760,7 +760,7 @@ impl Gfx {
         let mut p2 = white_paint();
         p2.set_color_rgba8(pattern.r, pattern.g, pattern.b, pattern.a);
         if bg.kind == BackgroundKind::Pattern {
-            // Paralelogramos inclinados en un damero desfasado (como Cocoon).
+            // Slanted parallelograms on an offset checkerboard (like Cocoon).
             let cell = (bg.pattern_size * k).max(24.0);
             let (cw, ch) = (cell * 1.35, cell * 0.8);
             let skew = bg.pattern_skew * ch;
@@ -789,7 +789,7 @@ impl Gfx {
         }
         let mut data: Vec<u8> = pm.data().to_vec(); // opaco: premultiplicado == directo
         if let Some(img) = wallpaper_img {
-            // Cover manual con remuestreo vecino-bilineal vía image.
+            // Manual cover with bilinear resampling via image.
             let (iw, ih) = img.dimensions();
             let k2 = (w as f32 / iw as f32).max(h as f32 / ih as f32);
             let (nw, nh) = ((iw as f32 * k2).ceil() as u32, (ih as f32 * k2).ceil() as u32);
@@ -828,7 +828,7 @@ impl Gfx {
     }
 }
 
-/// Aplica esquinas redondeadas (antialias) al canal alfa de una imagen RGBA.
+/// Applies antialiased rounded corners to the alpha channel of an RGBA image.
 fn round_corners(data: &mut [u8], w: u32, h: u32, r: f32) {
     let rr = r.ceil() as u32;
     for y in 0..h.min(rr) {
@@ -838,7 +838,7 @@ fn round_corners(data: &mut [u8], w: u32, h: u32, r: f32) {
             if a >= 1.0 {
                 continue;
             }
-            // Las cuatro esquinas por simetría.
+            // All four corners by symmetry.
             for (tx, ty) in [(x, y), (w - 1 - x, y), (x, h - 1 - y), (w - 1 - x, h - 1 - y)] {
                 let i = ((ty * w + tx) * 4 + 3) as usize;
                 data[i] = (data[i] as f32 * a) as u8;

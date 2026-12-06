@@ -1,5 +1,5 @@
-//! Selección de sistemas: cuadrícula por páginas estilo 3DS (por defecto) o
-//! carrusel, según el layout del tema.
+//! System selection: paged 3DS-style grid (default) or
+//! carousel, depending on the theme layout.
 
 use super::{lerp_to, Ui, View};
 use crate::geom::{pt, Rect};
@@ -13,8 +13,8 @@ fn icon_label(s: &System) -> String {
 }
 
 fn subtitle(s: &System) -> String {
-    let base = s.def.map_or_else(|| s.id.clone(), |d| format!("{} · {} · {}", d.manufacturer, d.release_year, d.hw.label()));
-    format!("{base} · {} juegos", s.games.len())
+    let base = s.def.as_ref().map_or_else(|| s.id.clone(), |d| format!("{} · {} · {}", d.manufacturer, d.release_year, d.hw.label()));
+    format!("{base} · {} games", s.games.len())
 }
 
 impl Ui {
@@ -22,11 +22,11 @@ impl Ui {
         let k = self.k;
         let n = v.systems.len();
         if n == 0 {
-            g.text_anchored("No hay sistemas con juegos", FontId::Bold, 26.0 * k, self.theme.colors.on_bg, r.center(), 0.5, 0.5);
+            g.text_anchored("No systems with games", FontId::Bold, 26.0 * k, self.theme.colors.on_bg, r.center(), 0.5, 0.5);
             return;
         }
         let cur = &v.systems[model.system_cursor.min(n - 1)];
-        // Tarjeta de información del sistema seleccionado (abajo).
+        // Info card of the selected system (bottom).
         let info_h = 64.0 * k;
         let info = Rect::from_center(pt(r.center().x, r.bottom() - info_h / 2.0), (560.0 * k).min(r.w), info_h);
         let area = Rect::new(r.x, r.y, r.w, r.h - info_h - 14.0 * k);
@@ -82,12 +82,12 @@ impl Ui {
                 self.hits.push((rect.intersect(&area), Hit::System(idx)));
             }
         }
-        // El seleccionado se dibuja el último (encima, más grande).
+        // The selected one is drawn last (on top, larger).
         if let Some((idx, rect)) = selected_draw {
             let big = rect.scale_about_center(1.1);
             self.system_tile(g, &v.systems[idx], big, radius * 1.1, true, &c.tile_text);
         }
-        // Indicador de páginas.
+        // Page indicator.
         if pages > 1 {
             let y = grid_area.bottom() + dots_h / 2.0;
             let dw = 10.0 * k;
@@ -100,13 +100,13 @@ impl Ui {
     }
 
     fn system_tile(&self, g: &mut Gfx, s: &System, rect: Rect, radius: f32, selected: bool, text: &Color) {
-        let color = self.theme.tile_color(s.def.map_or(s.id.as_str(), |d| d.manufacturer));
+        let color = self.theme.tile_color(s.def.as_ref().map_or(s.id.as_str(), |d| d.manufacturer.as_str()));
         let k = self.k;
         let m = &self.theme.metrics;
         let blur = if selected { m.shadow_blur * 1.8 } else { m.shadow_blur * 0.7 } * k;
         g.shadow(rect, radius, blur, m.shadow_offset_y * k * if selected { 1.6 } else { 1.0 }, self.theme.colors.shadow);
         g.fill_rrect(rect, radius, color);
-        // Brillo superior suave, como los iconos de Cocoon.
+        // Soft top highlight, like Cocoon icons.
         g.fill_rrect(Rect::new(rect.x + rect.w * 0.06, rect.y + rect.h * 0.05, rect.w * 0.88, rect.h * 0.42), radius * 0.8, Color::rgba(255, 255, 255, 36));
         let label = icon_label(s);
         let mut px = rect.w * 0.30;
@@ -152,7 +152,7 @@ impl Ui {
             let gap = 18.0 * k;
             let dist = o.abs().min(1.0) * (0.5 * cw + 0.5 * side + gap) + (o.abs() - 1.0).max(0.0) * (side + gap);
             let rect = Rect::from_center(pt(center.x + o.signum() * dist, center.y), cw * sc, ch * sc);
-            let color = self.theme.tile_color(s.def.map_or(s.id.as_str(), |d| d.manufacturer)).with_alpha_mul(alpha);
+            let color = self.theme.tile_color(s.def.as_ref().map_or(s.id.as_str(), |d| d.manufacturer.as_str())).with_alpha_mul(alpha);
             g.shadow(rect, radius, self.theme.metrics.shadow_blur * k, self.theme.metrics.shadow_offset_y * k, self.theme.colors.shadow.with_alpha_mul(alpha));
             g.fill_rrect(rect, radius * sc, color);
             let label = icon_label(s);

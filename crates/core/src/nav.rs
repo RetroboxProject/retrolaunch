@@ -1,14 +1,15 @@
-//! Modelo de navegación del launcher: una máquina de estados pura, controlada
-//! solo con [`Button`]. La UI dibuja el estado y le entrega botones; no decide
-//! nada. Estructura (como EmulationStation):
+//! Launcher navigation model: a pure state machine driven
+//! only by [`Button`]s. The UI draws the state and feeds it buttons; it decides
+//! nothing. Structure (as in EmulationStation):
 //!
-//! * pestañas Dashboard / Gaming (L1/R1 en el nivel superior)
-//! * Gaming: carrusel de sistemas → gamelist (básica, detallada o cuadrícula)
-//! * dock inferior (Apps, Ajustes, Energía) al que se baja con ↓
-//! * menús modales (Start = menú principal, Select = opciones) con pila
+//! * Dashboard / Gaming tabs (L1/R1 at the top level)
+//! * Gaming: systems carousel/grid → gamelist (basic, detailed or grid)
+//! * bottom dock (Apps, Settings, Power) reached with ↓
+//! * modal menus (Start = main menu, Select = options) on a stack
 
 use crate::dashboard::{self, TileKind};
 use crate::games::{self, GameSort};
+use crate::launch;
 use crate::scanner::sort_systems;
 use crate::{Button, Config, PowerAction, SortKey, System, ViewStyle};
 
@@ -29,9 +30,9 @@ impl DockItem {
     pub const ALL: [DockItem; 3] = [DockItem::Apps, DockItem::Settings, DockItem::Power];
     pub fn label(self) -> &'static str {
         match self {
-            DockItem::Apps => "Aplicaciones",
-            DockItem::Settings => "Ajustes",
-            DockItem::Power => "Energía",
+            DockItem::Apps => "Applications",
+            DockItem::Settings => "Settings",
+            DockItem::Power => "Power",
         }
     }
 }
@@ -71,6 +72,8 @@ pub enum MenuAction {
     CycleTheme,
     SetSystemSort(SortKey),
     ToggleRetrobox,
+    /// Cycle the emulator/core override (per game or per whole system).
+    CycleEmulator { per_game: bool },
     Power(PowerAction),
     Nothing,
 }
@@ -78,7 +81,7 @@ pub enum MenuAction {
 #[derive(Debug, Clone, PartialEq)]
 pub struct MenuItem {
     pub label: String,
-    /// Valor actual para ajustes cíclicos (se muestra a la derecha).
+    /// Current value for cycling settings (shown on the right).
     pub value: Option<String>,
     pub action: MenuAction,
 }
@@ -90,7 +93,7 @@ impl MenuItem {
     fn with(label: impl Into<String>, value: impl Into<String>, action: MenuAction) -> Self {
         Self { label: label.into(), value: Some(value.into()), action }
     }
-    /// ¿Se cambia también con ←/→?
+    /// Is it also changed with ←/→?
     fn is_cycle(&self) -> bool {
         self.value.is_some()
     }
@@ -98,23 +101,23 @@ impl MenuItem {
 
 #[derive(Debug, Clone)]
 pub struct GamesView {
-    /// Índice del sistema en la biblioteca.
+    /// System index in the library.
     pub system: usize,
     pub system_id: String,
-    /// Posición dentro de `order`.
+    /// Position inside `order`.
     pub cursor: usize,
     pub sort: GameSort,
     pub favorites_first: bool,
     pub order: Vec<usize>,
 }
 
-/// Objetivo de un clic/toque, calculado por el renderer (hit-testing).
+/// Click/touch target, computed by the renderer (hit-testing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
     Tab(Tab),
     Tile(usize),
     System(usize),
-    /// Posición en `GamesView::order`.
+    /// Position in `GamesView::order`.
     Game(usize),
     Dock(usize),
     MenuItem(usize),
@@ -130,29 +133,30 @@ pub enum Effect {
     Toast(String),
 }
 
-/// Tema disponible (id para la config, nombre para mostrar).
+/// Available theme (id for the config, display name).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThemeEntry {
     pub id: String,
     pub name: String,
 }
 
-/// Datos de solo lectura para construir menús.
+/// Read-only data used to build menus.
 pub struct MenuEnv<'a> {
     pub config: &'a Config,
     pub power: &'a [PowerAction],
     pub retrobox: bool,
     pub themes: &'a [ThemeEntry],
+    pub systems: &'a [System],
 }
 
-/// Lo que el modelo necesita del exterior en cada pulsación.
+/// What the model needs from the outside on each press.
 pub struct Ctx<'a> {
     pub systems: &'a mut Vec<System>,
     pub config: &'a mut Config,
     pub power: &'a [PowerAction],
     pub retrobox_available: bool,
     pub themes: &'a [ThemeEntry],
-    /// Semilla para "juego aleatorio" (X).
+    /// Seed for "random game" (X).
     pub seed: u64,
 }
 
@@ -164,11 +168,11 @@ pub struct Model {
     pub system_cursor: usize,
     pub games: Option<GamesView>,
     pub menus: Vec<MenuState>,
-    /// Columnas de la cuadrícula visible; la escribe el renderer cada frame
-    /// para que ↑/↓ muevan una fila.
+    /// Visible grid columns; written by the renderer every frame
+    /// so ↑/↓ move one row.
     pub grid_cols: usize,
-    /// Columnas de la cuadrícula de sistemas; 0 = carrusel. También la escribe
-    /// el renderer según el layout del tema.
+    /// Systems grid columns; 0 = carousel. Also written by
+    /// the renderer according to the theme layout.
     pub systems_cols: usize,
 }
 
@@ -202,7 +206,7 @@ impl Model {
         g.order.get(g.cursor).map(|&i| (g.system, i))
     }
 
-    /// Tras reescanear la biblioteca los índices dejan de ser válidos.
+    /// After rescanning the library the indices are no longer valid.
     pub fn reset_after_rescan(&mut self) {
         self.games = None;
         self.system_cursor = 0;
@@ -229,7 +233,7 @@ impl Model {
         fx
     }
 
-    /// Ratón / táctil. Seleccionar un elemento ya seleccionado lo activa.
+    /// Mouse / touch. Selecting an already selected item activates it.
     pub fn pointer(&mut self, hit: Hit, ctx: &mut Ctx) -> Vec<Effect> {
         let activate = match hit {
             Hit::Tab(t) => {
@@ -430,17 +434,17 @@ impl Model {
         }
     }
 
-    // -------------------------------------------------------------- menús
+    // -------------------------------------------------------------- menus
 
     pub fn menu_title(kind: MenuKind) -> String {
         match kind {
-            MenuKind::Main => "MENÚ PRINCIPAL".into(),
-            MenuKind::GameOptions => "OPCIONES".into(),
-            MenuKind::Settings => "AJUSTES".into(),
-            MenuKind::SystemSort => "ORDENAR SISTEMAS".into(),
-            MenuKind::Apps => "APLICACIONES".into(),
-            MenuKind::Power => "ENERGÍA".into(),
-            MenuKind::ConfirmPower(a) => format!("¿{}?", a.label().to_uppercase()),
+            MenuKind::Main => "MAIN MENU".into(),
+            MenuKind::GameOptions => "OPTIONS".into(),
+            MenuKind::Settings => "SETTINGS".into(),
+            MenuKind::SystemSort => "SORT SYSTEMS".into(),
+            MenuKind::Apps => "APPLICATIONS".into(),
+            MenuKind::Power => "POWER".into(),
+            MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
         }
     }
 
@@ -449,63 +453,77 @@ impl Model {
         let (config, power, retrobox) = (env.config, env.power, env.retrobox);
         match kind {
             MenuKind::Main => vec![
-                MenuItem::new("Ajustes", Open(MenuKind::Settings)),
-                MenuItem::new("Aplicaciones", Open(MenuKind::Apps)),
-                MenuItem::new("Actualizar listas de juegos", Rescan),
-                MenuItem::new("Apagar / reiniciar", Open(MenuKind::Power)),
-                MenuItem::new("Cerrar", Close),
+                MenuItem::new("Settings", Open(MenuKind::Settings)),
+                MenuItem::new("Applications", Open(MenuKind::Apps)),
+                MenuItem::new("Refresh game lists", Rescan),
+                MenuItem::new("Shut down / restart", Open(MenuKind::Power)),
+                MenuItem::new("Close", Close),
             ],
             MenuKind::Settings => {
                 let theme_name = env.themes.iter().find(|t| t.id == config.theme).map_or(config.theme.as_str(), |t| t.name.as_str());
-                let mut v = vec![MenuItem::with("Tema", theme_name, CycleTheme)];
+                let mut v = vec![MenuItem::with("Theme", theme_name, CycleTheme)];
                 v.push(MenuItem::with(
-                    "Estilo de vista por defecto",
+                    "Default view style",
                     config.gamelist_view.label(),
                     CycleViewStyle,
                 ));
                 if retrobox {
                     v.push(MenuItem::with(
-                        "Integración Retrobox (reiniciar)",
-                        if config.retrobox_integration { "Sí" } else { "No" },
+                        "Retrobox integration (restart)",
+                        if config.retrobox_integration { "Yes" } else { "No" },
                         ToggleRetrobox,
                     ));
                 }
-                v.push(MenuItem::new("Red, Bluetooth, mandos, pantalla, audio… (pendiente)", Nothing));
+                v.push(MenuItem::new("Network, Bluetooth, gamepads, display, audio… (pending)", Nothing));
                 v
             }
             MenuKind::GameOptions => {
                 let g = self.games.as_ref();
-                vec![
+                let mut v = vec![
                     MenuItem::with(
-                        "Estilo de vista (este sistema)",
+                        "View style (this system)",
                         g.map_or(config.gamelist_view, |g| Model::view_style(config, &g.system_id)).label(),
                         CycleViewStyle,
                     ),
-                    MenuItem::with("Ordenar por", g.map_or("", |g| g.sort.label()), CycleGameSort),
+                    MenuItem::with("Sort by", g.map_or("", |g| g.sort.label()), CycleGameSort),
                     MenuItem::with(
-                        "Favoritos primero",
-                        if g.is_none_or(|g| g.favorites_first) { "Sí" } else { "No" },
+                        "Favorites first",
+                        if g.is_none_or(|g| g.favorites_first) { "Yes" } else { "No" },
                         ToggleFavoritesFirst,
                     ),
-                    MenuItem::new("Actualizar listas de juegos", Rescan),
-                ]
+                    MenuItem::new("Refresh game lists", Rescan),
+                ];
+                if let Some((sys, rom)) = env.retrobox.then(|| self.current_rom(env.systems)).flatten() {
+                    if sys.def.as_ref().is_some_and(|d| !d.emulators.is_empty()) {
+                        let show = |k: String| {
+                            env.config.emulator_overrides.get(&k).cloned().unwrap_or_else(|| "Default".into())
+                        };
+                        v.push(MenuItem::with("Emulator (this system)", show(sys.id.clone()), CycleEmulator { per_game: false }));
+                        v.push(MenuItem::with(
+                            "Emulator (this game)",
+                            show(launch::game_key(&sys.id, rom)),
+                            CycleEmulator { per_game: true },
+                        ));
+                    }
+                }
+                v
             }
             MenuKind::SystemSort => SortKey::ALL
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
                 .collect(),
-            MenuKind::Apps => vec![MenuItem::new("(pendiente: aplicaciones .desktop / Android)", Nothing)],
+            MenuKind::Apps => vec![MenuItem::new("(pending: .desktop applications / Android)", Nothing)],
             MenuKind::Power => power.iter().map(|a| MenuItem::new(a.label(), Open(MenuKind::ConfirmPower(*a)))).collect(),
             MenuKind::ConfirmPower(a) => vec![
-                MenuItem::new(format!("Sí, {}", a.label().to_lowercase()), Power(a)),
-                MenuItem::new("Cancelar", Back),
+                MenuItem::new(format!("Yes, {}", a.label().to_lowercase()), Power(a)),
+                MenuItem::new("Cancel", Back),
             ],
         }
     }
 
     fn handle_menu(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         let Some(top) = self.menus.last().copied() else { return };
-        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes };
+        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems };
         let items = self.menu_items(top.kind, &env);
         let n = items.len().max(1);
         match b {
@@ -524,6 +542,14 @@ impl Model {
             }
             _ => {}
         }
+    }
+
+    /// System and ROM path under the cursor in the game list.
+    fn current_rom<'s>(&self, systems: &'s [System]) -> Option<(&'s System, &'s std::path::Path)> {
+        let v = self.games.as_ref()?;
+        let sys = systems.get(v.system)?;
+        let game = sys.games.get(*v.order.get(v.cursor)?)?;
+        Some((sys, game.path.as_path()))
     }
 
     fn apply(&mut self, action: MenuAction, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
@@ -579,6 +605,17 @@ impl Model {
                 }
                 self.menus.clear();
             }
+            MenuAction::CycleEmulator { per_game } => {
+                let Some((sys, rom)) = self.current_rom(ctx.systems) else { return };
+                let Some(def) = sys.def.clone() else { return };
+                let key = if per_game { launch::game_key(&sys.id, rom) } else { sys.id.clone() };
+                let next = launch::next_choice(ctx.config.emulator_overrides.get(&key).map(String::as_str), &launch::choices(&def));
+                match next {
+                    Some(c) => ctx.config.emulator_overrides.insert(key, c.encode()),
+                    None => ctx.config.emulator_overrides.remove(&key),
+                };
+                fx.push(Effect::SaveConfig);
+            }
             MenuAction::Power(a) => {
                 self.menus.clear();
                 fx.push(Effect::Power(a));
@@ -597,7 +634,7 @@ mod tests {
         Game { name: n.into(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None }
     }
     fn system(id: &str, names: &[&str]) -> System {
-        System { id: id.into(), fullname: id.into(), def: crate::systems::lookup(id), path: PathBuf::new(), games: names.iter().map(|n| game(n)).collect() }
+        System { id: id.into(), fullname: id.into(), def: crate::systems::SystemCatalog::builtin().get(id), path: PathBuf::new(), games: names.iter().map(|n| game(n)).collect() }
     }
 
     struct Fx {
@@ -632,7 +669,7 @@ mod tests {
         f.press(&[PageDown]);
         assert_eq!(f.model.tab, Tab::Gaming);
         f.press(&[Left]);
-        assert_eq!(f.model.system_cursor, 2); // da la vuelta
+        assert_eq!(f.model.system_cursor, 2); // wraps around
         f.press(&[Right]);
         assert_eq!(f.model.system_cursor, 0);
         f.press(&[B]);
@@ -699,12 +736,12 @@ mod tests {
     #[test]
     fn dock_and_power_confirmation() {
         let mut f = Fx::new();
-        // Dashboard: bajar hasta salir de los tiles → dock
+        // Dashboard: go down past the tiles → dock
         f.press(&[Down, Down, Down]);
         assert!(matches!(f.model.focus, Focus::Dock(0)));
-        f.press(&[Right, Right, A]); // Energía
+        f.press(&[Right, Right, A]); // Power
         assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
-        f.press(&[Down, A]); // Apagar → confirmación
+        f.press(&[Down, A]); // Shut down → confirmation
         assert!(matches!(f.model.menus.last().unwrap().kind, MenuKind::ConfirmPower(PowerAction::Shutdown)));
         f.press(&[Down, A]); // Cancelar
         assert!(matches!(f.model.menus.last().unwrap().kind, MenuKind::Power));
@@ -734,7 +771,7 @@ mod tests {
     #[test]
     fn system_sort_keeps_selection() {
         let mut f = Fx::new();
-        f.press(&[PageDown, Right, Select, Down, A]); // por fabricante
+        f.press(&[PageDown, Right, Select, Down, A]); // by manufacturer
         assert_eq!(f.systems[f.model.system_cursor].id, "snes");
     }
 
@@ -750,7 +787,7 @@ mod tests {
         f.press(&[Up, Up]);
         assert_eq!(f.model.system_cursor, 0);
         f.press(&[Left]);
-        assert_eq!(f.model.system_cursor, 0); // sin vuelta en cuadrícula
+        assert_eq!(f.model.system_cursor, 0); // no wrap-around in grid
         f.press(&[Down, Down, Down]);
         assert_eq!(f.model.system_cursor, 6);
         f.press(&[Down]);
@@ -760,7 +797,7 @@ mod tests {
     #[test]
     fn theme_cycles_through_available() {
         let mut f = Fx::new();
-        let themes = vec![ThemeEntry { id: "light".into(), name: "Claro".into() }, ThemeEntry { id: "dark".into(), name: "Oscuro".into() }];
+        let themes = vec![ThemeEntry { id: "light".into(), name: "Light".into() }, ThemeEntry { id: "dark".into(), name: "Dark".into() }];
         f.config.theme = "dark".into();
         let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &themes, seed: 0 };
         f.model.handle(Button::Start, &mut ctx);

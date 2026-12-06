@@ -1,24 +1,24 @@
-# Temas
+# Themes
 
-Un tema es una carpeta `<config>/themes/<id>/theme.toml` (+ recursos opcionales). Los temas
-`light` y `dark` vienen incluidos (estilo Cocoon). Un tema puede heredar de otro:
+A theme is a folder `<config>/themes/<id>/theme.toml` (+ optional resources). The `light` and
+`dark` themes are bundled (Cocoon style). A theme can inherit from another:
 
 ```toml
 [meta]
-name = "Mi tema"
-extends = "dark"          # light, dark u otra carpeta; solo hace falta lo que cambie
+name = "My theme"
+extends = "dark"          # light, dark or another folder; only what changes is needed
 
 [colors]
 accent = "#ff5d8f"        # #rgb, #rrggbb o #rrggbbaa
-surface = "$accent"       # "$nombre" referencia otro color del tema
-tile_palette = ["#f26d8a", "#5aa5f0"]   # colores de iconos de sistema (uno por fabricante)
+surface = "$accent"       # "$name" references another color of the theme
+tile_palette = ["#f26d8a", "#5aa5f0"]   # system icon colors (one per manufacturer)
 
-[metrics]                 # unidades de diseño a 720p (se escalan con el alto de ventana)
+[metrics]                 # design units at 720p (scaled with the window height)
 radius_card = 24
 radius_tile = 26
 
 [layout]
-systems = "grid"          # grid (3DS, por páginas) | carousel
+systems = "grid"          # grid (3DS, paged) | carousel
 grid_cols = 6
 grid_rows = 3
 
@@ -28,14 +28,14 @@ pattern_size = 130
 pattern_skew = 0.5
 
 [fonts]
-regular = "builtin"       # o ruta relativa al tema a un .ttf/.otf
+regular = "builtin"       # or a path relative to the theme to a .ttf/.otf
 bold = "builtin"
 ```
 
-Colores: `bg_top`, `bg_bottom`, `pattern`, `surface`, `surface_alt`, `text`, `text_dim`,
-`on_bg`, `on_bg_dim` (texto directamente sobre el fondo), `accent`, `accent_text`, `overlay`,
-`shadow`, `tile_text`, `tile_palette`. El tema activo se elige en Ajustes → Tema o con
-`theme = "<id>"` en `config.toml`.
+Colors: `bg_top`, `bg_bottom`, `pattern`, `surface`, `surface_alt`, `text`, `text_dim`,
+`on_bg`, `on_bg_dim` (text directly on the background), `accent`, `accent_text`, `overlay`,
+`shadow`, `tile_text`, `tile_palette`. The active theme is chosen in Settings → Theme or with
+`theme = "<id>"` in `config.toml`.
 
-Diseño: el motor (`crates/theme`) es puro y se prueba sin gráficos. Las vistas viven en código
-(`crates/app/src/ui`) y el tema las parametriza; no es un árbol de elementos libre como ES.
+Design: the engine (`crates/theme`) is pure and tested without graphics. Views live in code
+(`crates/app/src/ui`) and the theme parameterizes them; it is not a free element tree like ES.

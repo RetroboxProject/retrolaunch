@@ -1,10 +1,10 @@
-//! Configuración propia del launcher, en un archivo TOML de texto.
+//! Launcher configuration, stored in a plain TOML file.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Estilos de vista de la lista de juegos, como en EmulationStation
+/// Game list view styles, as in EmulationStation
 /// (`basic` / `detailed` / `grid`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -26,9 +26,9 @@ impl ViewStyle {
     }
     pub fn label(self) -> &'static str {
         match self {
-            ViewStyle::Basic => "Lista",
-            ViewStyle::Detailed => "Detallada",
-            ViewStyle::Grid => "Cuadrícula",
+            ViewStyle::Basic => "List",
+            ViewStyle::Detailed => "Detailed",
+            ViewStyle::Grid => "Grid",
         }
     }
 }
@@ -36,17 +36,21 @@ impl ViewStyle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
-    /// Vista por defecto de las listas de juegos.
+    /// Default view of the game lists.
     pub gamelist_view: ViewStyle,
-    /// Sobreescrituras por sistema (clave = nombre Batocera).
+    /// Per-system overrides (key = Batocera name).
     pub system_views: BTreeMap<String, ViewStyle>,
     pub roms_dir: PathBuf,
-    /// Id del tema (`light`, `dark` o una carpeta de `<config>/themes`).
+    /// Theme id (`light`, `dark` or a folder in `<config>/themes`).
     pub theme: String,
     /// Solo tiene efecto en Linux de escritorio; requiere reiniciar.
     pub retrobox_integration: bool,
-    /// Fondo estático opcional.
+    /// Optional static wallpaper.
     pub wallpaper: Option<PathBuf>,
+    /// Emulator choices: key `system` or `system:rom.ext`, value `emulator/core`.
+    pub emulator_overrides: BTreeMap<String, String>,
+    /// Generic launch command (`%ROM%`, `%SYSTEM%`, `%BASENAME%`) used when Retrobox is not active.
+    pub launch_command: Option<String>,
 }
 
 impl Default for Config {
@@ -56,8 +60,10 @@ impl Default for Config {
             system_views: BTreeMap::new(),
             roms_dir: PathBuf::from("/var/penguintb/juegos/roms"),
             theme: "dark".to_string(),
-            retrobox_integration: false,
+            retrobox_integration: true,
             wallpaper: None,
+            emulator_overrides: BTreeMap::new(),
+            launch_command: None,
         }
     }
 }
@@ -67,12 +73,12 @@ impl Config {
         toml::from_str(text)
     }
 
-    /// Carga la configuración; si no existe, devuelve la de por defecto y la
-    /// escribe para que el usuario pueda editarla.
+    /// Loads the configuration; if missing, returns the defaults and
+    /// writes them so the user can edit them.
     pub fn load_or_create(path: &Path) -> Self {
         match std::fs::read_to_string(path) {
             Ok(text) => Self::parse(&text).unwrap_or_else(|e| {
-                eprintln!("config inválida en {}: {e}; usando valores por defecto", path.display());
+                eprintln!("invalid config in {}: {e}; using defaults", path.display());
                 Self::default()
             }),
             Err(_) => {

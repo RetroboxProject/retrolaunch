@@ -1,9 +1,9 @@
-//! Tabla de sistemas con la convención de nombres de Batocera
-//! (nombre de carpeta en `roms/` = identificador corto del sistema).
-//! Subconjunto inicial; se ampliará / se podrá sobreescribir desde archivos
-//! de configuración o desde los YAML de Retrobox.
+//! System table using Batocera's naming convention
+//! (folder name in `roms/` = short system identifier).
+//! Initial subset; it can be extended/overridden from configuration files
+//! or from the Retrobox YAML files.
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum HardwareType {
     Console,
     Handheld,
@@ -14,9 +14,9 @@ pub enum HardwareType {
 impl HardwareType {
     pub fn label(self) -> &'static str {
         match self {
-            HardwareType::Console => "Consola",
-            HardwareType::Handheld => "Portátil",
-            HardwareType::Computer => "Ordenador",
+            HardwareType::Console => "Console",
+            HardwareType::Handheld => "Handheld",
+            HardwareType::Computer => "Computer",
             HardwareType::Arcade => "Arcade",
         }
     }
@@ -29,8 +29,8 @@ pub struct SystemDef {
     pub manufacturer: &'static str,
     pub release_year: u16,
     pub hw: HardwareType,
-    /// Extensiones de ROM válidas, en minúsculas y sin punto. `zip` y `7z`
-    /// se aceptan siempre (ver `scanner`).
+    /// Valid ROM extensions, lowercase and without dot. `zip` and `7z`
+    /// are always accepted (see `scanner`).
     pub extensions: &'static [&'static str],
 }
 
@@ -171,6 +171,90 @@ pub static SYSTEMS: &[SystemDef] = &[
     sys!("fbneo", "FinalBurn Neo", "Arcade", 2012, Arcade, []),
     sys!("scummvm", "ScummVM", "LucasArts", 1987, Computer, ["scummvm", "svm"]),
 ];
+
+/// A core selectable inside an emulator (e.g. libretro / snes9x).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoreInfo {
+    pub name: String,
+    pub default: bool,
+}
+
+/// An emulator available for a system, with its cores.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmulatorInfo {
+    pub name: String,
+    pub default: bool,
+    pub cores: Vec<CoreInfo>,
+}
+
+/// Owned system description. Comes from the builtin table or Retrobox YAML.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemInfo {
+    pub name: String,
+    pub fullname: String,
+    pub manufacturer: String,
+    pub release_year: u16,
+    pub hw: HardwareType,
+    /// Lowercase extensions without dot.
+    pub extensions: Vec<String>,
+    pub emulators: Vec<EmulatorInfo>,
+}
+
+impl SystemInfo {
+    /// Default emulator/core: the one flagged `default`, else the first.
+    pub fn default_choice(&self) -> Option<(&str, &str)> {
+        let emu = self.emulators.iter().find(|e| e.default).or_else(|| self.emulators.first())?;
+        let core = emu.cores.iter().find(|c| c.default).or_else(|| emu.cores.first())?;
+        Some((emu.name.as_str(), core.name.as_str()))
+    }
+}
+
+impl From<&SystemDef> for SystemInfo {
+    fn from(d: &SystemDef) -> Self {
+        Self {
+            name: d.name.into(),
+            fullname: d.fullname.into(),
+            manufacturer: d.manufacturer.into(),
+            release_year: d.release_year,
+            hw: d.hw,
+            extensions: d.extensions.iter().map(|e| (*e).into()).collect(),
+            emulators: Vec::new(),
+        }
+    }
+}
+
+/// Lookup table of known systems keyed by ROM folder name.
+#[derive(Debug, Clone, Default)]
+pub struct SystemCatalog {
+    map: std::collections::HashMap<String, std::sync::Arc<SystemInfo>>,
+}
+
+impl SystemCatalog {
+    /// Catalog from the builtin static table only.
+    pub fn builtin() -> Self {
+        let mut c = Self::default();
+        for d in SYSTEMS {
+            c.insert(SystemInfo::from(d));
+        }
+        c
+    }
+
+    pub fn insert(&mut self, info: SystemInfo) {
+        self.map.insert(info.name.clone(), std::sync::Arc::new(info));
+    }
+
+    pub fn get(&self, name: &str) -> Option<std::sync::Arc<SystemInfo>> {
+        self.map.get(name).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
 
 pub fn lookup(name: &str) -> Option<&'static SystemDef> {
     SYSTEMS.iter().find(|s| s.name == name)

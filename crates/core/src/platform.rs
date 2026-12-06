@@ -1,10 +1,10 @@
-//! Contratos que cada plataforma (Linux, Android…) debe implementar.
+//! Contracts every platform (Linux, Android…) must implement.
 
 use std::io;
 use std::path::PathBuf;
 
-/// Directorios propios del launcher. En Linux siguen XDG; en Android los
-/// resuelve la capa nativa.
+/// Launcher directories. On Linux they follow XDG; on Android the
+/// native layer resolves them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppDirs {
     pub config: PathBuf,
@@ -22,20 +22,20 @@ pub enum PowerAction {
 impl PowerAction {
     pub fn label(self) -> &'static str {
         match self {
-            PowerAction::Shutdown => "Apagar",
-            PowerAction::Reboot => "Reiniciar",
-            PowerAction::Suspend => "Suspender",
+            PowerAction::Shutdown => "Shut down",
+            PowerAction::Reboot => "Restart",
+            PowerAction::Suspend => "Suspend",
         }
     }
 }
 
-/// Servicios dependientes del sistema operativo.
+/// Operating-system dependent services.
 pub trait Platform {
     fn dirs(&self) -> AppDirs;
-    /// Acciones de energía disponibles en esta plataforma.
+    /// Power actions available on this platform.
     fn power_actions(&self) -> Vec<PowerAction>;
     fn run_power(&self, action: PowerAction) -> io::Result<()>;
-    /// ¿Está disponible la integración con Retrobox? (solo Linux de escritorio)
+    /// Is the Retrobox integration available? (desktop Linux only)
     fn retrobox_available(&self) -> bool {
         false
     }

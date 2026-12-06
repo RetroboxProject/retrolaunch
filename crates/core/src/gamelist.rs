@@ -1,11 +1,11 @@
-//! Parser de `gamelist.xml` compatible con Batocera EmulationStation.
-//! Los campos desconocidos se conservan en `extra` para no perder información.
+//! `gamelist.xml` parser compatible with Batocera EmulationStation.
+//! Unknown fields are kept in `extra` so no information is lost.
 
 use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GameEntry {
-    /// Ruta tal cual aparece en el XML (normalmente `./juego.zip`).
+    /// Path exactly as it appears in the XML (usually `./game.zip`).
     pub path: String,
     pub name: Option<String>,
     pub desc: Option<String>,
@@ -29,7 +29,7 @@ pub struct GameEntry {
 }
 
 impl GameEntry {
-    /// Año extraído de `releasedate` (formato `YYYYMMDDTHHMMSS`).
+    /// Year extracted from `releasedate` (format `YYYYMMDDTHHMMSS`).
     pub fn year(&self) -> Option<u16> {
         self.releasedate.as_deref()?.get(..4)?.parse().ok()
     }

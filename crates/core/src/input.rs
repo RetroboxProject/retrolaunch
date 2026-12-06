@@ -1,5 +1,5 @@
-//! Botones lógicos, con los nombres de EmulationStation (`es_input.cfg`).
-//! Cada backend (teclado, mando, táctil, ratón) los produce a su manera.
+//! Logical buttons, named as in EmulationStation (`es_input.cfg`).
+//! Each backend (keyboard, gamepad, touch, mouse) produces them its own way.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Button {

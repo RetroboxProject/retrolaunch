@@ -7,7 +7,11 @@ use retrolaunch_core::favorites;
 use retrolaunch_core::nav::{Ctx, Effect, Model, ThemeEntry};
 use retrolaunch_core::platform::Platform;
 use retrolaunch_core::scanner::sort_systems;
+use retrolaunch_core::launch::{self, PadInfo};
+use retrolaunch_core::retrobox::{self, Install};
+use retrolaunch_core::systems::SystemCatalog;
 use retrolaunch_core::{scan_roms, Button, Config, SortKey, System};
+use std::sync::Arc;
 use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
 use std::sync::mpsc::{channel, Receiver};
@@ -29,15 +33,67 @@ struct State {
     model: Model,
     toast: Option<(String, Instant)>,
     theme_dirty: bool,
+    /// Active Retrobox installation (integration enabled and found).
+    install: Option<Install>,
+    catalog: Arc<SystemCatalog>,
+    ignored: Vec<String>,
+    pad_infos: Vec<PadInfo>,
+    running: Option<crate::launcher::Running>,
+    runtime_dir: std::path::PathBuf,
 }
 
 impl State {
+    fn retrobox_active(&self) -> bool {
+        self.install.is_some()
+    }
+
+    fn start_launch(&mut self, system: usize, game: usize) {
+        if self.running.is_some() {
+            return;
+        }
+        let (sys, g) = (&self.systems[system], &self.systems[system].games[game]);
+        let spec = if let Some(inst) = &self.install {
+            let info_path = self.runtime_dir.join("game.xml");
+            if let Err(e) = std::fs::write(&info_path, launch::game_info_xml(sys, g)) {
+                eprintln!("could not write {}: {e}", info_path.display());
+            }
+            let choice = launch::resolve_choice(&self.config.emulator_overrides, &sys.id, &g.path);
+            let pads = crate::launcher::with_device_paths(self.pad_infos.clone());
+            Some(launch::retrobox_command(&inst.launcher(), &sys.id, &g.path, choice.as_ref(), &pads, &info_path))
+        } else {
+            self.config.launch_command.as_deref().and_then(|t| launch::template_command(t, &sys.id, &g.path))
+        };
+        let name = g.name.clone();
+        match spec {
+            Some(spec) => {
+                let log = self.runtime_dir.join("launch.log");
+                self.running = Some(crate::launcher::spawn(name, spec, log));
+            }
+            None => self.toast(format!("Cannot launch «{name}»: enable Retrobox or set launch_command")),
+        }
+    }
+
+    fn poll_running(&mut self) {
+        let Some(r) = &self.running else { return };
+        let Ok(outcome) = r.rx.try_recv() else { return };
+        let name = r.name.clone();
+        self.running = None;
+        match outcome {
+            crate::launcher::Outcome::Finished => {}
+            crate::launcher::Outcome::Failed(why) => {
+                let log = self.runtime_dir.join("launch.log");
+                self.toast(format!("«{name}» failed ({why}); see {}", log.display()));
+            }
+        }
+    }
+
     fn rescan(&mut self) {
         let (tx, rx) = channel();
         let dir = self.config.roms_dir.clone();
-        // En discos lentos (NTFS/FUSE) el escaneo no debe congelar la UI.
+        let catalog = Arc::clone(&self.catalog);
+        // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
         std::thread::spawn(move || {
-            let _ = tx.send(scan_roms(&dir));
+            let _ = tx.send(scan_roms(&dir, &catalog));
         });
         self.scan_rx = Some(rx);
     }
@@ -48,7 +104,7 @@ impl State {
         self.scan_rx = None;
         match result {
             Ok(mut s) => {
-                s.retain(|x| !x.games.is_empty());
+                s.retain(|x| !x.games.is_empty() && !self.ignored.contains(&x.id));
                 favorites::apply(&mut s, &favorites::load(&self.favorites_path));
                 sort_systems(&mut s, SortKey::Name);
                 self.systems = s;
@@ -68,15 +124,17 @@ impl State {
 
     fn press(&mut self, b: Button) {
         let power = self.platform.power_actions();
+        let active = self.retrobox_active();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: self.platform.retrobox_available(), themes: &self.theme_list, seed };
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, seed };
         let fx = self.model.handle(b, &mut ctx);
         self.apply(fx);
     }
 
     fn click(&mut self, hit: retrolaunch_core::nav::Hit) {
         let power = self.platform.power_actions();
-        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: self.platform.retrobox_available(), themes: &self.theme_list, seed: 0 };
+        let active = self.retrobox_active();
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, seed: 0 };
         let fx = self.model.pointer(hit, &mut ctx);
         self.apply(fx);
     }
@@ -85,13 +143,11 @@ impl State {
         for e in effects {
             match e {
                 Effect::Launch { system, game } => {
-                    let name = self.systems[system].games[game].name.clone();
-                    // TODO: pipeline de lanzamiento (emulatorlauncher, variables %…% de mandos).
-                    self.toast(format!("Lanzar «{name}» ({}) — aún no implementado", self.systems[system].id));
+                    self.start_launch(system, game);
                 }
                 Effect::Power(a) => {
                     if let Err(err) = self.platform.run_power(a) {
-                        self.toast(format!("Error de energía: {err}"));
+                        self.toast(format!("Power error: {err}"));
                     }
                 }
                 Effect::Rescan => self.rescan(),
@@ -111,7 +167,7 @@ impl State {
 fn load_theme(themes: &Themes, id: &str) -> (Theme, Option<String>) {
     match themes.load(id) {
         Ok(t) => (t, None),
-        Err(e) => (themes.load("dark").expect("tema incluido"), Some(format!("Tema «{id}»: {e}"))),
+        Err(e) => (themes.load("dark").expect("builtin theme"), Some(format!("Theme «{id}»: {e}"))),
     }
 }
 
@@ -128,13 +184,36 @@ pub fn run() -> Result<(), String> {
     let config_path = dirs.config.join("config.toml");
     let mut config = Config::load_or_create(&config_path);
     let mut fullscreen = false;
+    let mut roms_from_cli = false;
     for arg in std::env::args().skip(1) {
         if arg == "--fullscreen" {
             fullscreen = true;
         } else {
             config.roms_dir = arg.into();
+            roms_from_cli = true;
         }
     }
+    // Retrobox integration (changes need a restart): its catalog, roms_dir and hidden systems.
+    let retrobox_user = dirs.config.parent().map(|p| p.join("retrobox")).unwrap_or_default();
+    let (install, catalog, ignored) = match Install::discover().filter(|_| config.retrobox_integration && platform.retrobox_available()) {
+        Some(inst) => {
+            let ini = retrobox::Ini::load(std::path::Path::new("/etc/retrobox"), &retrobox_user);
+            if !roms_from_cli {
+                if let Some(d) = ini.roms_dir() {
+                    config.roms_dir = d;
+                }
+            }
+            let layers = [inst.systems_dir(), "/etc/retrobox/systems".into(), retrobox_user.join("systems")];
+            let mut cat = retrobox::load_catalog(&layers);
+            if cat.is_empty() {
+                cat = SystemCatalog::builtin();
+            }
+            (Some(inst), cat, ini.ignored_systems())
+        }
+        None => (None, SystemCatalog::builtin(), Vec::new()),
+    };
+    let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("retrolaunch");
+    let _ = std::fs::create_dir_all(&runtime_dir);
 
     let sdl = sdl2::init()?;
     let video = sdl.video()?;
@@ -153,7 +232,7 @@ pub fn run() -> Result<(), String> {
     let (theme, err) = load_theme(&themes, &config.theme);
     let mut gfx = Gfx::new(canvas, font_bytes(&theme, &theme.fonts.regular, FONT_REGULAR), font_bytes(&theme, &theme.fonts.bold, FONT_BOLD))?;
     let mut ui = Ui::new(theme);
-    let mut pads = Pads::new(sdl.game_controller()?, Some(&dirs.config.join("gamecontrollerdb.txt")));
+    let mut pads = Pads::new(sdl.game_controller()?, sdl.joystick()?, Some(&dirs.config.join("gamecontrollerdb.txt")));
     let mut events = sdl.event_pump()?;
 
     let mut st = State {
@@ -169,6 +248,12 @@ pub fn run() -> Result<(), String> {
         model: Model::default(),
         toast: None,
         theme_dirty: true,
+        install,
+        catalog: Arc::new(catalog),
+        ignored,
+        pad_infos: Vec::new(),
+        running: None,
+        runtime_dir,
     };
     if let Some(e) = err {
         st.toast(e);
@@ -186,6 +271,8 @@ pub fn run() -> Result<(), String> {
         }
         pads.repeats(&mut inputs);
         st.poll_scan();
+        st.poll_running();
+        st.pad_infos = pads.pad_infos();
         let loading = st.scan_rx.is_some();
 
         #[cfg(debug_assertions)]
@@ -208,9 +295,10 @@ pub fn run() -> Result<(), String> {
                     let _ = w.set_fullscreen(next);
                 }
                 Input::Resized => st.theme_dirty = true,
+                Input::Button(_) | Input::Click(_) if st.running.is_some() => {}
                 Input::Button(b) if !loading => st.press(b),
                 Input::Click(p) if !loading => {
-                    // Coordenadas SDL (puntos) → píxeles físicos (alta densidad).
+                    // SDL coordinates (points) → physical pixels (high DPI).
                     let (ww, _) = gfx.canvas.window().size();
                     let (pw, _) = gfx.size();
                     let s = pw as f32 / ww.max(1) as f32;
@@ -247,15 +335,16 @@ pub fn run() -> Result<(), String> {
         last = now;
         gfx.begin_frame();
         let power = st.platform.power_actions();
+        let playing = st.running.as_ref().map(|r| format!("Playing «{}»…", r.name));
         let view = View {
             systems: &st.systems,
             config: &st.config,
             power: &power,
-            retrobox: st.platform.retrobox_available(),
+            retrobox: st.retrobox_active(),
             themes: &st.theme_list,
             loading,
             error: st.scan_error.as_deref(),
-            toast: st.toast.as_ref().map(|(t, _)| t.as_str()),
+            toast: playing.as_deref().or_else(|| st.toast.as_ref().map(|(t, _)| t.as_str())),
             pad: pads.name.as_deref(),
         };
         ui.draw(&mut gfx, &mut st.model, &view, dt);

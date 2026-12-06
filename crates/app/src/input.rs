@@ -1,5 +1,5 @@
-//! Entrada SDL2 → botones lógicos de `retrolaunch-core`. Teclado, mando
-//! (SDL_GameController, con repetición propia), rueda y ratón.
+//! SDL2 input → logical `retrolaunch-core` buttons. Keyboard, gamepad
+//! (SDL_GameController, with its own key repeat), wheel and mouse.
 
 use crate::geom::{pt, Pt};
 use retrolaunch_core::Button;
@@ -7,7 +7,8 @@ use sdl2::controller::{Axis, Button as CB, GameController};
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
-use sdl2::GameControllerSubsystem;
+use sdl2::{GameControllerSubsystem, JoystickSubsystem};
+use retrolaunch_core::launch::PadInfo;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -19,7 +20,7 @@ const TRIGGER: i16 = 16000;
 #[derive(Debug, Clone, Copy)]
 pub enum Input {
     Button(Button),
-    /// Clic izquierdo en coordenadas de ventana (SDL, no físicas).
+    /// Left click in window coordinates (SDL points, not physical pixels).
     Click(Pt),
     ToggleFullscreen,
     Resized,
@@ -28,6 +29,9 @@ pub enum Input {
 
 pub struct Pads {
     sub: GameControllerSubsystem,
+    joy: JoystickSubsystem,
+    /// Launch info of each connected controller, keyed by instance id.
+    infos: Vec<(u32, PadInfo)>,
     open: HashMap<u32, GameController>,
     held: HashMap<Button, Instant>,
     stick: [Option<Button>; 2],
@@ -40,11 +44,11 @@ fn repeats(b: Button) -> bool {
 }
 
 impl Pads {
-    pub fn new(sub: GameControllerSubsystem, extra_mappings: Option<&std::path::Path>) -> Self {
+    pub fn new(sub: GameControllerSubsystem, joy: JoystickSubsystem, extra_mappings: Option<&std::path::Path>) -> Self {
         if let Some(p) = extra_mappings.filter(|p| p.is_file()) {
             let _ = sub.load_mappings(p);
         }
-        let mut s = Self { sub, open: HashMap::new(), held: HashMap::new(), stick: [None, None], trig: [false, false], name: None };
+        let mut s = Self { sub, joy, infos: Vec::new(), open: HashMap::new(), held: HashMap::new(), stick: [None, None], trig: [false, false], name: None };
         for i in 0..s.sub.num_joysticks().unwrap_or(0) {
             s.add(i);
         }
@@ -57,8 +61,23 @@ impl Pads {
         }
         if let Ok(c) = self.sub.open(index) {
             self.name = Some(c.name());
+            let mut info = PadInfo { index, name: c.name(), ..PadInfo::default() };
+            if let Ok(g) = self.joy.device_guid(index) {
+                info.guid = g.string();
+            }
+            if let Ok(j) = self.joy.open(index) {
+                info.buttons = j.num_buttons() as i32;
+                info.hats = j.num_hats() as i32;
+                info.axes = j.num_axes() as i32;
+            }
+            self.infos.push((c.instance_id(), info));
             self.open.insert(c.instance_id(), c);
         }
+    }
+
+    /// Connected controllers in connection order (player 1 first).
+    pub fn pad_infos(&self) -> Vec<PadInfo> {
+        self.infos.iter().map(|(_, i)| i.clone()).collect()
     }
 
     fn press(&mut self, b: Button, out: &mut Vec<Input>) {
@@ -120,6 +139,7 @@ impl Pads {
             Event::ControllerDeviceAdded { which, .. } => self.add(*which),
             Event::ControllerDeviceRemoved { which, .. } => {
                 self.open.remove(&(*which as u32));
+                self.infos.retain(|(id, _)| *id != *which as u32);
                 self.held.clear();
                 self.name = self.open.values().next().map(|c| c.name());
             }

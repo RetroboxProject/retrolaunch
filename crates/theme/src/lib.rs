@@ -1,11 +1,11 @@
-//! Motor de temas de RetroLaunch. Puro (sin gráficos): lee `theme.toml`,
-//! resuelve herencia (`extends`) y referencias de color (`$nombre`) y entrega
-//! un [`Theme`] tipado que el backend de render consume. Las vistas están en
-//! código; el tema las parametriza (colores, radios, métricas, fondo, layout).
+//! RetroLaunch theme engine. Pure (no graphics): reads `theme.toml`,
+//! resolves inheritance (`extends`) and color references (`$name`) and yields
+//! a typed [`Theme`] the render backend consumes. Views live in
+//! code; the theme parameterizes them (colors, radii, metrics, background, layout).
 //!
-//! Dos temas vienen incluidos (`light`, `dark`, estilo Cocoon: formas
-//! redondeadas, píldoras, cuadrícula tipo 3DS). Los de usuario viven en
-//! `<config>/themes/<id>/theme.toml` y pueden heredar de cualquiera.
+//! Two themes are bundled (`light`, `dark`, Cocoon style:
+//! rounded shapes, pills, 3DS-style grid). User themes live in
+//! `<config>/themes/<id>/theme.toml` and can inherit from any other.
 
 mod color;
 mod model;
@@ -29,10 +29,10 @@ pub enum ThemeError {
 impl std::fmt::Display for ThemeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ThemeError::Parse(e) => write!(f, "tema inválido: {e}"),
-            ThemeError::UnknownParent(p) => write!(f, "tema padre desconocido: {p}"),
-            ThemeError::InheritanceCycle(p) => write!(f, "herencia circular en el tema: {p}"),
-            ThemeError::BadColor(c) => write!(f, "color inválido: {c}"),
+            ThemeError::Parse(e) => write!(f, "invalid theme: {e}"),
+            ThemeError::UnknownParent(p) => write!(f, "unknown parent theme: {p}"),
+            ThemeError::InheritanceCycle(p) => write!(f, "circular theme inheritance: {p}"),
+            ThemeError::BadColor(c) => write!(f, "invalid color: {c}"),
         }
     }
 }
@@ -45,7 +45,7 @@ pub struct ThemeInfo {
     pub builtin: bool,
 }
 
-/// Catálogo de temas: los incluidos más los de un directorio de usuario.
+/// Theme catalog: the builtin ones plus those in a user directory.
 pub struct Themes {
     user_dir: Option<PathBuf>,
 }
@@ -89,7 +89,7 @@ impl Themes {
         builtin(id).map(|t| (t.to_string(), None))
     }
 
-    /// Temas disponibles, incluidos primero y luego los de usuario (orden alfabético).
+    /// Available themes, builtin first and then the user's (alphabetical order).
     pub fn list(&self) -> Vec<ThemeInfo> {
         let mut out: Vec<ThemeInfo> = ["light", "dark"]
             .iter()
@@ -114,7 +114,7 @@ impl Themes {
         out
     }
 
-    /// Carga un tema resolviendo su cadena de herencia.
+    /// Loads a theme, resolving its inheritance chain.
     pub fn load(&self, id: &str) -> Result<Theme, ThemeError> {
         let mut chain: Vec<String> = Vec::new();
         let mut cur = id.to_string();
@@ -133,9 +133,9 @@ impl Themes {
                 None => break,
             }
         }
-        // Del más base al más específico.
+        // From the most basic to the most specific.
         let asset_dir = layers.first().and_then(|(_, d)| d.clone());
-        let mut merged = layers.pop().map(|l| l.0).expect("al menos una capa");
+        let mut merged = layers.pop().map(|l| l.0).expect("at least one layer");
         while let Some((over, _)) = layers.pop() {
             merge(&mut merged, over);
         }
@@ -147,7 +147,7 @@ impl Themes {
     }
 }
 
-/// Ruta de un recurso del tema (imagen, fuente) relativa a su carpeta.
+/// Path of a theme resource (image, font) relative to its folder.
 pub fn asset_path(theme: &Theme, rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);
     if p.is_absolute() {
@@ -183,12 +183,12 @@ mod tests {
         std::fs::create_dir_all(dir.join("mine")).unwrap();
         std::fs::write(
             dir.join("mine/theme.toml"),
-            "[meta]\nname = \"Mío\"\nextends = \"dark\"\n[colors]\naccent = \"#ff0000\"\nsurface = \"$accent\"\n[metrics]\nradius_card = 4\n",
+            "[meta]\nname = \"Mine\"\nextends = \"dark\"\n[colors]\naccent = \"#ff0000\"\nsurface = \"$accent\"\n[metrics]\nradius_card = 4\n",
         )
         .unwrap();
         let t = Themes::new(Some(dir.clone())).load("mine").unwrap();
         let dark = Themes::new(None).load("dark").unwrap();
-        assert_eq!(t.meta.name, "Mío");
+        assert_eq!(t.meta.name, "Mine");
         assert_eq!(t.colors.accent, Color::rgb(255, 0, 0));
         assert_eq!(t.colors.surface, Color::rgb(255, 0, 0)); // referencia $accent
         assert_eq!(t.colors.text, dark.colors.text); // heredado

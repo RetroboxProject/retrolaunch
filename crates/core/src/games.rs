@@ -1,4 +1,4 @@
-//! Orden y salto dentro de una lista de juegos (lógica de la vista gamelist).
+//! Ordering and jumping within a game list (gamelist view logic).
 
 use crate::scanner::System;
 
@@ -15,10 +15,10 @@ impl GameSort {
     pub const ALL: [GameSort; 4] = [GameSort::Name, GameSort::Rating, GameSort::Year, GameSort::PlayCount];
     pub fn label(self) -> &'static str {
         match self {
-            GameSort::Name => "Nombre",
-            GameSort::Rating => "Valoración",
-            GameSort::Year => "Año",
-            GameSort::PlayCount => "Veces jugado",
+            GameSort::Name => "Name",
+            GameSort::Rating => "Rating",
+            GameSort::Year => "Year",
+            GameSort::PlayCount => "Play count",
         }
     }
     pub fn next(self) -> Self {
@@ -27,7 +27,7 @@ impl GameSort {
     }
 }
 
-/// Índices de `sys.games` en el orden de visualización.
+/// Indices of `sys.games` in display order.
 pub fn order(sys: &System, sort: GameSort, favorites_first: bool) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..sys.games.len()).collect();
     idx.sort_by_cached_key(|&i| {
@@ -51,8 +51,8 @@ fn initial(name: &str) -> char {
     }
 }
 
-/// Salta a la primera entrada de la letra siguiente/anterior (L2/R2 en ES).
-/// Solo tiene sentido con orden por nombre.
+/// Jumps to the first entry of the next/previous letter (L2/R2 in ES).
+/// Only meaningful when sorted by name.
 pub fn letter_jump(sys: &System, order: &[usize], cursor: usize, forward: bool) -> usize {
     if order.is_empty() {
         return 0;
@@ -61,7 +61,7 @@ pub fn letter_jump(sys: &System, order: &[usize], cursor: usize, forward: bool) 
     if forward {
         (cursor + 1..order.len()).find(|&p| initial(&sys.games[order[p]].name) != cur).unwrap_or(cursor)
     } else {
-        // inicio de la letra actual; si ya estamos en él, inicio de la anterior
+        // start of the current letter; if already there, start of the previous one
         let start = |p: usize| {
             let l = initial(&sys.games[order[p]].name);
             (0..=p).rev().take_while(|&q| initial(&sys.games[order[q]].name) == l).last().unwrap_or(p)

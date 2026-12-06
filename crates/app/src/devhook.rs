@@ -1,6 +1,6 @@
-//! Gancho de desarrollo (solo builds debug): prueba la UI sin mando.
-//! `RL_SCRIPT="PageDown,Right,A,shot=/ruta/a.png,quit"` pulsa botones lógicos y
-//! captura SOLO la ventana de la app.
+//! Development hook (debug builds only): exercises the UI without a gamepad.
+//! `RL_SCRIPT="PageDown,Right,A,shot=/path/a.png,quit"` presses logical buttons and
+//! captures ONLY the app window.
 
 use retrolaunch_core::Button;
 use std::time::{Duration, Instant};

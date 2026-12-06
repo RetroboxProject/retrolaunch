@@ -1,5 +1,5 @@
-//! Estructura tipada del tema. Todo tiene valor por defecto para que un tema
-//! de usuario pueda ser mínimo (idealmente hereda de otro con `extends`).
+//! Typed theme structure. Everything has a default so a user theme
+//! can be minimal (ideally inheriting from another with `extends`).
 
 use crate::color::{Color, ColorSpec};
 use crate::ThemeError;
@@ -14,11 +14,11 @@ pub struct Meta {
     pub author: String,
     pub license: String,
     pub extends: String,
-    /// Tema oscuro (afecta a elecciones automáticas, no a los colores).
+    /// Dark theme (affects automatic choices, not the colors).
     pub dark: bool,
 }
 
-/// Colores tal como están en el TOML (con posibles `$ref`).
+/// Colors as written in the TOML (possibly with `$ref`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 struct RawColors {
@@ -45,24 +45,24 @@ struct RawColors {
 pub struct Colors {
     pub bg_top: Color,
     pub bg_bottom: Color,
-    /// Color de las formas del patrón de fondo.
+    /// Color of the background pattern shapes.
     pub pattern: Color,
-    /// Píldoras, tarjetas y paneles.
+    /// Pills, cards and panels.
     pub surface: Color,
     pub surface_alt: Color,
     pub text: Color,
     pub text_dim: Color,
-    /// Texto dibujado directamente sobre el fondo (fuera de píldoras/tarjetas).
+    /// Text drawn directly on the background (outside pills/cards).
     pub on_bg: Color,
     pub on_bg_dim: Color,
     pub accent: Color,
     pub accent_text: Color,
-    /// Velo que oscurece el fondo bajo los menús.
+    /// Veil that darkens the background under menus.
     pub overlay: Color,
     pub shadow: Color,
     /// Texto sobre iconos de color.
     pub tile_text: Color,
-    /// Colores de los iconos de sistema (se elige uno por fabricante).
+    /// System icon colors (one is picked per manufacturer).
     pub tile_palette: Vec<Color>,
 }
 
@@ -75,7 +75,7 @@ pub struct Metrics {
     pub gap: f32,
     pub shadow_blur: f32,
     pub shadow_offset_y: f32,
-    /// Margen exterior de la pantalla.
+    /// Outer screen margin.
     pub margin: f32,
 }
 
@@ -97,7 +97,7 @@ pub enum SystemsLayout {
 #[serde(default)]
 pub struct Layout {
     pub systems: SystemsLayout,
-    /// Columnas/filas por página de la cuadrícula de sistemas (estilo 3DS).
+    /// Columns/rows per page of the systems grid (3DS style).
     pub grid_cols: usize,
     pub grid_rows: usize,
 }
@@ -111,7 +111,7 @@ impl Default for Layout {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct Fonts {
-    /// `builtin` o ruta (relativa al tema) a un .ttf/.otf.
+    /// `builtin` or a path (relative to the theme) to a .ttf/.otf.
     pub regular: String,
     pub bold: String,
 }
@@ -121,10 +121,10 @@ pub struct Fonts {
 pub enum BackgroundKind {
     Solid,
     Gradient,
-    /// Degradado + paralelogramos inclinados (como Cocoon).
+    /// Gradient + slanted parallelograms (like Cocoon).
     #[default]
     Pattern,
-    /// Imagen estática del tema (o fondo de pantalla del usuario).
+    /// Static theme image (or the user's wallpaper).
     Image,
 }
 
@@ -132,11 +132,11 @@ pub enum BackgroundKind {
 #[serde(default)]
 pub struct Background {
     pub kind: BackgroundKind,
-    /// Imagen (relativa al tema) para `kind = "image"`.
+    /// Image (relative to the theme) for `kind = "image"`.
     pub image: String,
-    /// Tamaño de los paralelogramos del patrón en unidades de diseño.
+    /// Size of the pattern parallelograms in design units.
     pub pattern_size: f32,
-    /// Inclinación horizontal (0 = rectángulos).
+    /// Horizontal skew (0 = rectangles).
     pub pattern_skew: f32,
 }
 
@@ -188,7 +188,7 @@ impl From<RawTheme> for Theme {
 }
 
 impl Theme {
-    /// Convierte los colores textuales (literales o `$ref`) a [`Color`].
+    /// Converts the textual colors (literals or `$ref`) to [`Color`].
     pub(crate) fn resolve(&mut self) -> Result<(), ThemeError> {
         let raw = &self.raw_colors;
         let mut named: BTreeMap<&str, &str> = BTreeMap::new();
@@ -235,7 +235,7 @@ impl Theme {
         Ok(())
     }
 
-    /// Color de icono estable para una clave (p. ej. el fabricante).
+    /// Stable icon color for a key (e.g. the manufacturer).
     pub fn tile_color(&self, key: &str) -> Color {
         let h = key.bytes().fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32));
         self.colors.tile_palette[h as usize % self.colors.tile_palette.len()]

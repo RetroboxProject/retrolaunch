@@ -1,7 +1,8 @@
-//! Escaneo del directorio de ROMs: una subcarpeta por sistema (nombre Batocera).
+//! ROM directory scan: one subfolder per system (Batocera name).
 
 use crate::gamelist::{parse_gamelist, GameEntry};
-use crate::systems::{self, SystemDef};
+use crate::systems::{SystemCatalog, SystemInfo};
+use std::sync::Arc;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -9,21 +10,21 @@ use std::path::{Path, PathBuf};
 pub struct Game {
     pub name: String,
     pub path: PathBuf,
-    /// Imagen principal (captura/box) y miniatura, si existen en disco.
+    /// Main image (screenshot/box art) and thumbnail, if present on disk.
     pub image: Option<PathBuf>,
     pub thumbnail: Option<PathBuf>,
     pub marquee: Option<PathBuf>,
     pub favorite: bool,
-    /// Metadatos de `gamelist.xml`, si existen.
+    /// `gamelist.xml` metadata, if any.
     pub meta: Option<GameEntry>,
 }
 
 #[derive(Debug, Clone)]
 pub struct System {
-    /// Nombre de carpeta (identificador Batocera).
+    /// Folder name (Batocera identifier).
     pub id: String,
     pub fullname: String,
-    pub def: Option<&'static SystemDef>,
+    pub def: Option<Arc<SystemInfo>>,
     pub path: PathBuf,
     pub games: Vec<Game>,
 }
@@ -42,15 +43,15 @@ impl SortKey {
 
     pub fn label(self) -> &'static str {
         match self {
-            SortKey::Name => "Nombre",
-            SortKey::Manufacturer => "Fabricante",
-            SortKey::ReleaseYear => "Año",
-            SortKey::HardwareType => "Tipo",
+            SortKey::Name => "Name",
+            SortKey::Manufacturer => "Manufacturer",
+            SortKey::ReleaseYear => "Year",
+            SortKey::HardwareType => "Type",
         }
     }
 }
 
-/// Ordena sistemas al estilo EmulationStation; el desempate es siempre el nombre.
+/// Sorts systems EmulationStation-style; ties are always broken by name.
 pub fn sort_systems(systems: &mut [System], key: SortKey) {
     systems.sort_by(|a, b| {
         let primary = match key {
@@ -64,13 +65,13 @@ pub fn sort_systems(systems: &mut [System], key: SortKey) {
 }
 
 fn manufacturer(s: &System) -> &str {
-    s.def.map_or("zzz", |d| d.manufacturer)
+    s.def.as_ref().map_or("zzz", |d| d.manufacturer.as_str())
 }
 fn year(s: &System) -> u16 {
-    s.def.map_or(u16::MAX, |d| d.release_year)
+    s.def.as_ref().map_or(u16::MAX, |d| d.release_year)
 }
 fn hw(s: &System) -> u8 {
-    s.def.map_or(u8::MAX, |d| d.hw as u8)
+    s.def.as_ref().map_or(u8::MAX, |d| d.hw as u8)
 }
 
 const SKIP_DIRS: &[&str] = &["images", "media", "videos", "manuals", "downloaded_images", "downloaded_media"];
@@ -78,17 +79,17 @@ const NON_ROM_EXT: &[&str] = &[
     "xml", "txt", "png", "jpg", "jpeg", "gif", "mp4", "pdf", "srm", "sav", "state", "cfg", "ini", "nfo", "db",
 ];
 
-fn is_rom(path: &Path, def: Option<&SystemDef>) -> bool {
+fn is_rom(path: &Path, def: Option<&SystemInfo>) -> bool {
     let Some(ext) = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) else {
         return false;
     };
     match def {
-        Some(d) => matches!(ext.as_str(), "zip" | "7z") || d.extensions.contains(&ext.as_str()),
+        Some(d) => matches!(ext.as_str(), "zip" | "7z") || d.extensions.iter().any(|e| *e == ext),
         None => !NON_ROM_EXT.contains(&ext.as_str()),
     }
 }
 
-fn collect_files(dir: &Path, def: Option<&SystemDef>, out: &mut Vec<PathBuf>) {
+fn collect_files(dir: &Path, def: Option<&SystemInfo>, out: &mut Vec<PathBuf>) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for entry in rd.flatten() {
         let path = entry.path();
@@ -121,7 +122,7 @@ fn load_gamelist(dir: &Path) -> HashMap<PathBuf, GameEntry> {
             .map(|e| (dir.join(e.path.trim_start_matches("./")), e))
             .collect(),
         Err(err) => {
-            eprintln!("gamelist.xml inválido en {}: {err}", dir.display());
+            eprintln!("invalid gamelist.xml in {}: {err}", dir.display());
             HashMap::new()
         }
     }
@@ -132,19 +133,19 @@ fn resolve(base: &Path, rel: &str) -> PathBuf {
     if p.is_absolute() { p.to_path_buf() } else { base.join(rel.trim_start_matches("./")) }
 }
 
-/// Nombres de archivo de `<sistema>/images`, leídos una sola vez (el stat por
-/// archivo es muy lento en discos NTFS/FUSE).
+/// File names in `<system>/images`, read once (a per-file stat
+/// is very slow on NTFS/FUSE disks).
 fn list_images(system: &Path) -> HashSet<String> {
     std::fs::read_dir(system.join("images"))
         .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
         .unwrap_or_default()
 }
 
-pub fn scan_system(path: &Path) -> Option<System> {
+pub fn scan_system(path: &Path, catalog: &SystemCatalog) -> Option<System> {
     let id = path.file_name()?.to_string_lossy().into_owned();
-    let def = systems::lookup(&id);
+    let def = catalog.get(&id);
     let mut files = Vec::new();
-    collect_files(path, def, &mut files);
+    collect_files(path, def.as_deref(), &mut files);
     let mut meta = load_gamelist(path);
     let images = list_images(path);
 
@@ -166,7 +167,7 @@ pub fn scan_system(path: &Path) -> Option<System> {
                 }
                 let stem = file.file_stem()?.to_string_lossy().into_owned();
                 suffixes.iter().find_map(|suf| {
-                    // convención de Batocera: images/<rom>-image.png, -thumb.png, -marquee.png
+                    // Batocera convention: images/<rom>-image.png, -thumb.png, -marquee.png
                     ["png", "jpg", "jpeg"].iter().find_map(|ext| {
                         let f = format!("{stem}-{suf}.{ext}");
                         images.contains(&f).then(|| path.join("images").join(f))
@@ -183,7 +184,7 @@ pub fn scan_system(path: &Path) -> Option<System> {
     games.sort_by_key(|g| g.name.to_lowercase());
 
     Some(System {
-        fullname: def.map_or_else(|| id.clone(), |d| d.fullname.to_string()),
+        fullname: def.as_ref().map_or_else(|| id.clone(), |d| d.fullname.clone()),
         id,
         def,
         path: path.to_path_buf(),
@@ -191,14 +192,14 @@ pub fn scan_system(path: &Path) -> Option<System> {
     })
 }
 
-/// Escanea `roms_dir`; devuelve los sistemas (incluso vacíos) ordenados por nombre.
-pub fn scan_roms(roms_dir: &Path) -> std::io::Result<Vec<System>> {
+/// Scans `roms_dir`; returns the systems (even empty ones) sorted by name.
+pub fn scan_roms(roms_dir: &Path, catalog: &SystemCatalog) -> std::io::Result<Vec<System>> {
     let dirs: Vec<PathBuf> = std::fs::read_dir(roms_dir)?
         .flatten()
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.path())
         .collect();
-    // Un hilo por tanda de carpetas: el escaneo está limitado por la latencia del disco.
+    // Several worker threads: scanning is bound by disk latency.
     let workers = 8.min(dirs.len().max(1));
     let next = std::sync::atomic::AtomicUsize::new(0);
     let mut out: Vec<System> = std::thread::scope(|sc| {
@@ -209,7 +210,7 @@ pub fn scan_roms(roms_dir: &Path) -> std::io::Result<Vec<System>> {
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let Some(d) = dirs.get(i) else { break };
-                        part.extend(scan_system(d));
+                        part.extend(scan_system(d, catalog));
                     }
                     part
                 })
@@ -244,7 +245,7 @@ mod tests {
         fs::create_dir_all(root.join("rareplatform")).unwrap();
         fs::write(root.join("rareplatform/game.bin"), "").unwrap();
 
-        let systems = scan_roms(&root).unwrap();
+        let systems = scan_roms(&root, &SystemCatalog::builtin()).unwrap();
         let snes = systems.iter().find(|s| s.id == "snes").unwrap();
         assert_eq!(snes.fullname, "Super Nintendo");
         assert_eq!(snes.games.len(), 2);
@@ -269,7 +270,7 @@ mod tests {
             </gameList>"#,
         )
         .unwrap();
-        let s = scan_system(&root.join("nes")).unwrap();
+        let s = scan_system(&root.join("nes"), &SystemCatalog::builtin()).unwrap();
         assert_eq!(s.games.len(), 1);
         assert_eq!(s.games[0].name, "Super Mario Bros.");
         fs::remove_dir_all(root).ok();
@@ -280,7 +281,7 @@ mod tests {
         let mk = |id: &str| System {
             id: id.into(),
             fullname: id.into(),
-            def: systems::lookup(id),
+            def: SystemCatalog::builtin().get(id),
             path: PathBuf::new(),
             games: vec![],
         };

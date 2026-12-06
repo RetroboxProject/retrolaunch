@@ -1,5 +1,5 @@
-//! Vistas del launcher, parametrizadas por el tema. Dibujan el estado de
-//! `core::nav::Model` y registran zonas de clic; no deciden la navegación.
+//! Launcher views, parameterized by the theme. They draw the state of
+//! `core::nav::Model` and register click areas; they do not decide navigation.
 
 mod chrome;
 mod games;
@@ -13,7 +13,7 @@ use retrolaunch_core::nav::{Focus, Hit, Model, Tab, ThemeEntry};
 use retrolaunch_core::{Config, PowerAction, System};
 use retrolaunch_theme::{Color, Theme};
 
-/// Datos de solo lectura que necesita el dibujo.
+/// Read-only data needed for drawing.
 pub struct View<'a> {
     pub systems: &'a [System],
     pub config: &'a Config,
@@ -29,7 +29,7 @@ pub struct View<'a> {
 pub struct Ui {
     pub theme: Theme,
     pub hits: Vec<(Rect, Hit)>,
-    /// Escala de diseño: alto de ventana / 720.
+    /// Design scale: window height / 720.
     pub k: f32,
     carousel: f32,
     list_scroll: f32,
@@ -73,9 +73,9 @@ impl Ui {
         let content = Rect::new(m, top.bottom() + 14.0 * k, screen.w - 2.0 * m, bottom.y - top.bottom() - 28.0 * k);
 
         if v.loading {
-            g.text_anchored("Escaneando ROMs…", FontId::Bold, 28.0 * k, self.theme.colors.on_bg, content.center(), 0.5, 0.5);
+            g.text_anchored("Scanning ROMs…", FontId::Bold, 28.0 * k, self.theme.colors.on_bg, content.center(), 0.5, 0.5);
         } else if let Some(e) = v.error {
-            g.text_anchored("No se pudo leer el directorio de ROMs", FontId::Bold, 24.0 * k, self.theme.colors.on_bg, pt(content.center().x, content.center().y - 20.0 * k), 0.5, 0.5);
+            g.text_anchored("Could not read the ROMs directory", FontId::Bold, 24.0 * k, self.theme.colors.on_bg, pt(content.center().x, content.center().y - 20.0 * k), 0.5, 0.5);
             g.text_anchored(e, FontId::Regular, 16.0 * k, self.theme.colors.on_bg_dim, pt(content.center().x, content.center().y + 16.0 * k), 0.5, 0.5);
         } else {
             g.clip(Some(content.expand(8.0 * k)));
@@ -131,9 +131,9 @@ impl Ui {
             }
             let focused = model.focus == Focus::Content && model.tile_cursor == i;
             let (color, title) = match kind {
-                TileKind::DigitalClock => (pal[4 % pal.len()], "Reloj"),
-                TileKind::AnalogClock => (pal[5 % pal.len()], "Reloj analógico"),
-                TileKind::Library => (pal[3 % pal.len()], "Biblioteca"),
+                TileKind::DigitalClock => (pal[4 % pal.len()], "Clock"),
+                TileKind::AnalogClock => (pal[5 % pal.len()], "Analog clock"),
+                TileKind::Library => (pal[3 % pal.len()], "Library"),
             };
             let rect = if focused { rect.scale_about_center(1.03) } else { rect };
             let radius = self.theme.metrics.radius_tile * k;
@@ -145,12 +145,12 @@ impl Ui {
             match kind {
                 TileKind::DigitalClock => {
                     g.text_anchored(&now.format("%H:%M:%S").to_string(), FontId::Bold, 44.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
-                    g.text_anchored(&spanish_date(&now), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
+                    g.text_anchored(&english_date(&now), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
                 }
                 TileKind::AnalogClock => self.analog_clock(g, Rect::new(inner.x, inner.y + 20.0 * k, inner.w, inner.h - 20.0 * k), now, tc),
                 TileKind::Library => {
-                    g.text_anchored(&format!("{total} juegos"), FontId::Bold, 36.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
-                    g.text_anchored(&format!("en {} sistemas", v.systems.len()), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
+                    g.text_anchored(&format!("{total} games"), FontId::Bold, 36.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
+                    g.text_anchored(&format!("in {} systems", v.systems.len()), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
                 }
             }
             if focused {
@@ -181,10 +181,7 @@ impl Ui {
     }
 }
 
-fn spanish_date(now: &chrono::DateTime<chrono::Local>) -> String {
-    use chrono::Datelike;
-    const D: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
-    const M: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
-    format!("{}, {} de {}", D[now.weekday().num_days_from_monday() as usize], now.day(), M[now.month0() as usize])
+fn english_date(now: &chrono::DateTime<chrono::Local>) -> String {
+    now.format("%A, %B %-d").to_string()
 }
 

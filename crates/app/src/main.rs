@@ -4,6 +4,7 @@ mod devhook;
 mod geom;
 mod gfx;
 mod input;
+mod launcher;
 mod ui;
 
 fn main() {

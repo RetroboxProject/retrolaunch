@@ -1,4 +1,4 @@
-//! Geometría 2D mínima en píxeles físicos (f32).
+//! Minimal 2D geometry in physical pixels (f32).
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {

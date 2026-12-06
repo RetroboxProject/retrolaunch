@@ -1,6 +1,6 @@
-//! Favoritos propios del launcher en un archivo de texto (una ruta por línea).
-//! No se reescribe `gamelist.xml`: es de EmulationStation/Batocera y un
-//! serializador parcial podría perder datos.
+//! Launcher favorites in a text file (one path per line).
+//! `gamelist.xml` is never rewritten: it belongs to EmulationStation/Batocera and a
+//! partial serializer could lose data.
 
 use crate::scanner::System;
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ pub fn save(path: &Path, favs: &BTreeSet<PathBuf>) -> std::io::Result<()> {
     std::fs::write(path, text)
 }
 
-/// Marca como favoritos los juegos listados (se suman a los del gamelist).
+/// Marks the listed games as favorites (added to those from the gamelist).
 pub fn apply(systems: &mut [System], favs: &BTreeSet<PathBuf>) {
     for g in systems.iter_mut().flat_map(|s| s.games.iter_mut()) {
         if favs.contains(&g.path) {
@@ -31,7 +31,7 @@ pub fn apply(systems: &mut [System], favs: &BTreeSet<PathBuf>) {
     }
 }
 
-/// Favoritos actuales de toda la biblioteca.
+/// Current favorites of the whole library.
 pub fn collect(systems: &[System]) -> BTreeSet<PathBuf> {
     systems.iter().flat_map(|s| &s.games).filter(|g| g.favorite).map(|g| g.path.clone()).collect()
 }

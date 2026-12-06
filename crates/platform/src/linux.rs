@@ -7,12 +7,12 @@ const APP: &str = "retrolaunch";
 
 pub struct LinuxPlatform;
 
-/// Resuelve rutas XDG. `env` está inyectado para poder probarlo.
+/// Resolves XDG paths. `env` is injected so it can be tested.
 pub fn xdg_dirs(env: impl Fn(&str) -> Option<String>) -> AppDirs {
     let home = env("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
     let pick = |var: &str, fallback: &str| {
         env(var)
-            .filter(|v| v.starts_with('/')) // la spec XDG exige rutas absolutas
+            .filter(|v| v.starts_with('/')) // the XDG spec requires absolute paths
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(fallback))
             .join(APP)
@@ -43,7 +43,7 @@ impl Platform for LinuxPlatform {
     }
 
     fn retrobox_available(&self) -> bool {
-        true
+        retrolaunch_core::retrobox::Install::discover().is_some()
     }
 }
 

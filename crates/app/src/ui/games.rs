@@ -1,5 +1,5 @@
-//! Gamelist: lista básica, detallada (lista + ficha) y cuadrícula, dentro de
-//! tarjetas redondeadas del tema.
+//! Gamelist: basic list, detailed (list + info card) and grid, inside
+//! the theme's rounded cards.
 
 use super::{lerp_to, Ui, View};
 use crate::geom::{pt, Rect};
@@ -106,7 +106,7 @@ impl Ui {
             if let Some(yr) = m.year() { chips.push(yr.to_string()) }
             if let Some(d) = &m.developer { chips.push(d.clone()) }
             if let Some(x) = &m.genre { chips.push(x.clone()) }
-            if let Some(x) = &m.players { chips.push(format!("{x} jug.")) }
+            if let Some(x) = &m.players { chips.push(format!("{x} pl.")) }
             if let Some(x) = m.rating { chips.push(format!("{:.0}%", x * 100.0)) }
             let mut x = inner.x;
             for chip in chips {

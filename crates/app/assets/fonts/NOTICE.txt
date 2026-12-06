@@ -1,4 +1,4 @@
 Noto Sans (Medium, Bold)
 Copyright 2015-2020 Google LLC. Licensed under the SIL Open Font License 1.1.
 https://openfontlicense.org - https://github.com/notofonts/noto-fonts
-Redistribuida sin modificar. Los temas pueden aportar otras fuentes.
+Redistributed unmodified. Themes may ship other fonts.

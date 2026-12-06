@@ -1,9 +1,9 @@
-//! Núcleo de dominio de RetroLaunch. Sin dependencias de UI ni de plataforma:
-//! todo lo específico del SO entra a través de los traits de [`platform`].
+//! RetroLaunch domain core. No UI or platform dependencies:
+//! everything OS-specific comes in through the [`platform`] traits.
 //!
-//! La interacción es la de un launcher de consola (estilo EmulationStation):
-//! el SO/UI traduce teclado, mando y ratón a [`input::Button`] y el modelo
-//! de [`nav`] decide qué pasa. Así toda la navegación se prueba sin gráficos.
+//! Interaction is that of a console launcher (EmulationStation style):
+//! the OS/UI translates keyboard, gamepad and mouse to [`input::Button`] and the
+//! [`nav`] model decides what happens. All navigation is testable without graphics.
 
 pub mod config;
 pub mod dashboard;
@@ -11,8 +11,10 @@ pub mod favorites;
 pub mod games;
 pub mod gamelist;
 pub mod input;
+pub mod launch;
 pub mod nav;
 pub mod platform;
+pub mod retrobox;
 pub mod scanner;
 pub mod systems;
 

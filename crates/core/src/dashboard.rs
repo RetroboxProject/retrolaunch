@@ -1,5 +1,5 @@
-//! Modelo del dashboard tipo Metro: tiles de tamaño variable en una rejilla
-//! que crece hacia la derecha, con foco navegable con el mando.
+//! Metro-style dashboard model: variable-size tiles on a grid
+//! that grows to the right, with focus navigable by gamepad.
 
 use crate::input::Button;
 use std::collections::HashSet;
@@ -41,7 +41,7 @@ impl TileKind {
 
 pub const ROWS: usize = 4;
 
-/// Distribución inicial (configurable en el futuro desde un archivo).
+/// Initial layout (to be configurable from a file in the future).
 pub fn default_tiles() -> Vec<TileKind> {
     vec![TileKind::DigitalClock, TileKind::AnalogClock, TileKind::Library]
 }
@@ -54,7 +54,7 @@ pub struct Cell {
     pub h: usize,
 }
 
-/// Coloca los tiles en la primera posición libre, recorriendo columna a columna.
+/// Places tiles in the first free position, scanning column by column.
 pub fn layout(sizes: &[TileSize]) -> Vec<Cell> {
     let mut used: HashSet<(usize, usize)> = HashSet::new();
     let mut out = Vec::new();
@@ -79,7 +79,7 @@ pub fn layout(sizes: &[TileSize]) -> Vec<Cell> {
     out
 }
 
-/// Navegación espacial del foco: el tile más cercano en la dirección pedida.
+/// Spatial focus navigation: the nearest tile in the requested direction.
 pub fn navigate(cells: &[Cell], cur: usize, dir: Button) -> Option<usize> {
     let c = cells.get(cur)?;
     let center = |c: &Cell| (c.col as f32 + c.w as f32 / 2.0, c.row as f32 + c.h as f32 / 2.0);

@@ -1,24 +1,36 @@
 # retrolaunch
 
-Launcher híbrido (dashboard + gaming) en Rust, pensado para mando, teclado y ratón.
-Ver `CLAUDE.md` para la especificación.
+Hybrid launcher (dashboard + gaming frontend) in Rust, designed for gamepad, keyboard and mouse.
+See `CLAUDE.md` for the specification.
 
 ```
-crates/core      dominio puro y testeable: Button, modelo de navegación (nav), gamelist.xml,
-                 sistemas Batocera, scanner, orden/saltos, favoritos, dashboard, config
-crates/theme     motor de temas TOML (herencia, referencias de color), sin gráficos
-crates/platform  implementaciones por SO (Linux/XDG ahora; Android pendiente)
-crates/app       SDL2: gfx (formas, texto, imágenes), input (teclado/mando/ratón) y vistas
+crates/core      pure, testable domain: Button, navigation model (nav), gamelist.xml,
+                 Batocera systems, scanner, sorting/jumping, favorites, dashboard, config,
+                 Retrobox integration and launch command building
+crates/theme     TOML theme engine (inheritance, color references), no graphics
+crates/platform  per-OS implementations (Linux/XDG for now; Android pending)
+crates/app       SDL2: gfx (shapes, text, images), input (keyboard/gamepad/mouse) and views
 ```
 
-Principio: la UI no decide nada. Teclado/mando/ratón se traducen a `Button` (nombres de ES) y
-`core::nav::Model` responde con el nuevo estado y `Effect`s.
+Principle: the UI decides nothing. Keyboard/gamepad/mouse are translated to `Button` (ES names)
+and `core::nav::Model` answers with the new state and `Effect`s.
 
-Temas: ver `docs/themes.md`. Fuente incluida: Noto Sans (SIL OFL), ver `crates/app/assets/fonts/NOTICE.txt`.
+Themes: see `docs/themes.md`. Bundled font: Noto Sans (SIL OFL), see `crates/app/assets/fonts/NOTICE.txt`.
 
-Ejecutar: `cargo run -- [--fullscreen] [ruta_roms]` (por defecto `/var/penguintb/juegos/roms`,
-configurable en `~/.config/retrolaunch/config.toml`).
+Run: `cargo run -- [--fullscreen] [roms_path]` (defaults to `/var/penguintb/juegos/roms`,
+configurable in `~/.config/retrolaunch/config.toml`).
 
-Controles: d-pad/stick/flechas · A/Enter · B/Esc · X · Y · Start/F1 · Select/Tab · L1,R1/Q,E o RePág,AvPág · L2,R2/Inicio,Fin · F11 pantalla completa · rueda y clic.
+Controls: d-pad/stick/arrows · A/Enter · B/Esc · X · Y · Start/F1 · Select/Tab · L1,R1/Q,E or PageUp,PageDown · L2,R2/Home,End · F11 fullscreen · wheel and click.
 
-Pruebas de UI sin mando (solo builds debug): `RL_SCRIPT="PageDown,A,shot=/tmp/a.png,quit" cargo run`.
+UI tests without a gamepad (debug builds only): `RL_SCRIPT="PageDown,A,shot=/tmp/a.png,quit" cargo run`.
+
+## Launching games and Retrobox
+
+With `retrobox_integration = true` (Linux desktop, restart required) the launcher
+finds Retrobox (`$RETROBOX_ROOT`, `/opt/retrobox`, …), reads its layered
+`retrobox.ini` (`roms_dir`, `ignore_systems`) and the system YAML catalog, and
+launches with `retrobox-launch -system … -rom … -pNindex/guid/name/devicepath/…
+-gameinfoxml …`. Emulator/core can be overridden per system or per game from the
+game options menu (stored in `[emulator_overrides]`: `snes = "libretro/snes9x"`,
+`"snes:Game.sfc" = "ares/snes"`). Without Retrobox, set `launch_command` in
+`config.toml` (placeholders `%ROM%`, `%SYSTEM%`, `%BASENAME%`).

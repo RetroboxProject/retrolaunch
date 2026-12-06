@@ -34,8 +34,8 @@ impl Color {
     }
 }
 
-/// Un color en el TOML es texto: puede ser literal o una referencia `$nombre`.
-/// Se guarda sin resolver y `Theme::resolve` lo convierte.
+/// A color in the TOML is text: either a literal or a `$name` reference.
+/// It is stored unresolved and `Theme::resolve` converts it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ColorSpec(pub String);
 

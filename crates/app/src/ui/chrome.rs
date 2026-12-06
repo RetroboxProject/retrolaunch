@@ -1,4 +1,4 @@
-//! Barras superior e inferior: píldoras con pestañas, reloj, dock y ayuda.
+//! Top and bottom bars: pills with tabs, clock, dock and help.
 
 use super::{Ui, View};
 use crate::geom::{pt, Rect};
@@ -9,7 +9,7 @@ use retrolaunch_core::ViewStyle;
 impl Ui {
     pub(super) fn top_bar(&mut self, g: &mut Gfx, bar: Rect, model: &Model, v: &View) {
         let (k, c) = (self.k, self.theme.colors.clone());
-        // Píldora izquierda: pestañas.
+        // Left pill: tabs.
         let tabs = [(Tab::Dashboard, "Dashboard", Icon::Dashboard), (Tab::Gaming, "Gaming", Icon::Gamepad)];
         let widths: Vec<f32> = tabs.iter().map(|t| g.text_width(t.1, FontId::Bold, 16.0 * k) + 62.0 * k).collect();
         let total: f32 = widths.iter().sum::<f32>() + 12.0 * k;
@@ -29,7 +29,7 @@ impl Ui {
             x += w;
         }
 
-        // Píldora derecha: mando + reloj.
+        // Right pill: gamepad + clock.
         let now = chrono::Local::now().format("%H:%M").to_string();
         let tw = g.text_width(&now, FontId::Bold, 18.0 * k);
         let pad_name = v.pad.map(|n| g.ellipsize(n, FontId::Regular, 13.0 * k, 190.0 * k));
@@ -48,7 +48,7 @@ impl Ui {
 
     pub(super) fn bottom_bar(&mut self, g: &mut Gfx, bar: Rect, model: &Model, v: &View) {
         let (k, c) = (self.k, self.theme.colors.clone());
-        // Dock: píldora con iconos; el enfocado se expande con su nombre.
+        // Dock: pill with icons; the focused one expands with its name.
         let items = [(DockItem::Apps, Icon::Apps), (DockItem::Settings, Icon::Gear), (DockItem::Power, Icon::Power)];
         let btn = bar.h - 10.0 * k;
         let mut widths = Vec::new();
@@ -75,7 +75,7 @@ impl Ui {
             x += w + 6.0 * k;
         }
 
-        // Ayuda contextual, a la derecha (se recorta por la derecha si no cabe).
+        // Contextual help, on the right (clipped on the right if it does not fit).
         let hints = help(model, v);
         let avail = bar.right() - dock.right() - 20.0 * k;
         let mut chosen: Vec<(&str, &str)> = Vec::new();
@@ -106,25 +106,25 @@ impl Ui {
     }
 }
 
-/// Prompts de ayuda según el contexto (como `HelpComponent` de ES).
+/// Help prompts by context (like ES's `HelpComponent`).
 pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
     if let Some(m) = model.menus.last() {
-        let mut h = vec![("A", "Elegir"), ("B", "Atrás")];
+        let mut h = vec![("A", "Choose"), ("B", "Back")];
         if matches!(m.kind, MenuKind::Main) {
-            h.push(("Start", "Cerrar"));
+            h.push(("Start", "Close"));
         }
         return h;
     }
     if let Focus::Dock(_) = model.focus {
-        return vec![("A", "Abrir"), ("B", "Volver")];
+        return vec![("A", "Open"), ("B", "Back")];
     }
     match (model.tab, model.games.as_ref()) {
-        (Tab::Dashboard, _) => vec![("A", "Abrir"), ("L1 R1", "Gaming"), ("Start", "Menú")],
-        (Tab::Gaming, None) => vec![("A", "Entrar"), ("X", "Aleatorio"), ("Select", "Ordenar"), ("B", "Dashboard"), ("Start", "Menú")],
+        (Tab::Dashboard, _) => vec![("A", "Open"), ("L1 R1", "Gaming"), ("Start", "Menu")],
+        (Tab::Gaming, None) => vec![("A", "Enter"), ("X", "Random"), ("Select", "Sort"), ("B", "Dashboard"), ("Start", "Menu")],
         (Tab::Gaming, Some(gv)) => {
             let style = Model::view_style(v.config, &gv.system_id);
-            let mut h = vec![("A", "Lanzar"), ("B", "Atrás"), ("Y", "Favorito"), ("X", "Aleatorio"), ("Select", "Opciones")];
-            h.push(if style == ViewStyle::Grid { ("L1 R1", "Sistema") } else { ("< >", "Sistema") });
+            let mut h = vec![("A", "Launch"), ("B", "Back"), ("Y", "Favorite"), ("X", "Random"), ("Select", "Options")];
+            h.push(if style == ViewStyle::Grid { ("L1 R1", "System") } else { ("< >", "System") });
             h
         }
     }
