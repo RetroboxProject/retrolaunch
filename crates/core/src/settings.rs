@@ -161,8 +161,6 @@ enum Act {
     TogglePower,
     ScanBt,
     Device(usize),
-    /// Move focus from a card down to its controls.
-    EnterControls,
     CycleDevice(Direction),
     Volume(Direction),
     Mute(Direction),
@@ -437,7 +435,6 @@ impl Screen {
                     v.push((Row::new(SCREEN, Some(o.name.clone()), if multi { RowKind::Choice } else { RowKind::Info }), Act::CycleOutput));
                     let m = modes.get(self.pick.1.min(modes.len().saturating_sub(1)));
                     v.push((Row::new(RESOLUTION, m.map(|m| m.label()), RowKind::Choice), Act::CycleResolution));
-                    v.push((Row::new(APPLY, None, RowKind::Action), Act::ApplyMode));
                 }
             }
             _ => {}
@@ -492,10 +489,6 @@ impl Screen {
                         };
                         page.cards.push(Card { label: WIFI.to_uppercase(), icon: CardIcon::Wifi, name, value: None, lines: detail(&n.wifi_ip, host.clone()), badge: Some((state.into(), tone)), dim: n.ssid.is_none() });
                         card_acts.push(if usable { Act::OpenWifiList } else { Act::Nothing });
-                        if usable {
-                            page.cards.push(Card { label: AVAILABLE.into(), icon: CardIcon::Wifi, name: AVAILABLE_WIFI.into(), value: None, lines: vec![NETWORK_LIST.into()], badge: None, dim: false });
-                            card_acts.push(Act::OpenWifiList);
-                        }
                         page.controls.push(Control { label: WIFI.into(), value: (if n.wifi_enabled { ON } else { OFF }).into(), kind: ControlKind::Toggle(n.wifi_enabled) });
                         ctrl_acts.push(Act::ToggleWifi);
                     }
@@ -540,7 +533,8 @@ impl Screen {
                                 None => (NONE.to_string(), None, true),
                             };
                             page.cards.push(Card { label: label.into(), icon, name, value, lines: vec![], badge: None, dim });
-                            card_acts.push(Act::EnterControls);
+                            // Selecting the card toggles the mute of that device.
+                            card_acts.push(Act::Mute(dir));
                         }
                         let dir = if self.cursor() == 0 { Direction::Output } else { Direction::Input };
                         if let Some(d) = if dir == Direction::Output { a.default_sink() } else { a.default_source() } {
@@ -580,6 +574,8 @@ impl Screen {
         match b {
             Button::Up => self.step_cursor(-1),
             Button::Down => self.step_cursor(1),
+            // Start on the display page is the modal's Apply button.
+            Button::Start if self.page() == Some(Page::Display) => return self.run_act(Act::ApplyMode, 0),
             Button::B | Button::Start => {
                 self.pages.pop();
             }
@@ -838,12 +834,7 @@ impl Screen {
     fn run_act(&mut self, act: Act, dir: i32) -> Vec<Effect> {
         let step = if dir == 0 { 1 } else { dir };
         match act {
-            Act::Nothing | Act::EnterControls => {
-                if act == Act::EnterControls && self.ctrl.is_none() && !self.card_layout().0.controls.is_empty() {
-                    self.ctrl = Some(0);
-                }
-                Vec::new()
-            }
+            Act::Nothing => Vec::new(),
             Act::ToggleWifi => {
                 let on = !self.net.as_ref().is_some_and(|n| n.wifi_enabled);
                 vec![self.request(Request::NetSetWifi(on), text::WORKING)]
@@ -1212,8 +1203,7 @@ mod tests {
         assert_eq!(rows[1].value.as_deref(), Some("1920x1080 (60 Hz)"));
         s.handle(Button::Down);
         s.handle(Button::Right); // 1280x720
-        s.handle(Button::Down);
-        let fx = s.handle(Button::A);
+        let fx = s.handle(Button::Start); // Apply
         assert_eq!(requests(&fx), [&Request::DisplayApply { output: "HDMI-1".into(), mode: "1280x720@60.00".into() }]);
         // The reply starts the trial; no answer reverts after the timeout.
         s.reply(Reply::Display(display_state()));
@@ -1230,17 +1220,14 @@ mod tests {
         s.reply(Reply::Display(display_state()));
         s.handle(Button::Down);
         s.handle(Button::Right);
-        s.handle(Button::Down);
-        s.handle(Button::A);
+        s.handle(Button::Start);
         s.reply(Reply::Display(display_state()));
         // A keeps: no further request, dialog gone.
         assert!(s.handle(Button::A).is_empty());
         assert!(s.dialog.is_none());
         // Again (the fake state still reports the old mode), but B reverts.
-        s.handle(Button::Up);
         s.handle(Button::Right);
-        s.handle(Button::Down);
-        s.handle(Button::A);
+        s.handle(Button::Start);
         s.reply(Reply::Display(display_state()));
         let fx = s.handle(Button::B);
         assert_eq!(requests(&fx).len(), 1);
@@ -1250,9 +1237,7 @@ mod tests {
     fn applying_the_same_mode_is_a_noop() {
         let mut s = open(Page::Display);
         s.reply(Reply::Display(display_state()));
-        s.handle(Button::Down);
-        s.handle(Button::Down);
-        let fx = s.handle(Button::A);
+        let fx = s.handle(Button::Start);
         assert_eq!(fx, [Effect::Toast(text::SAME_MODE.into())]);
     }
 
@@ -1292,11 +1277,10 @@ mod tests {
         let mut s = open(Page::Network);
         s.reply(Reply::Net(net(Some("Home"))));
         let Body::Cards(p) = s.body() else { panic!("network is a card page") };
-        assert_eq!(p.cards.len(), 2);
+        assert_eq!(p.cards.len(), 1, "one card per interface");
         assert_eq!(p.cards[0].name, "Home");
         assert_eq!(p.cards[0].lines, ["10.0.0.2 · pc"]);
         assert_eq!(p.cards[0].badge, Some((text::CONNECTED.to_string(), Tone::Good)));
-        assert_eq!(p.cards[1].name, text::AVAILABLE_WIFI);
         assert_eq!(p.controls.len(), 1);
         assert_eq!(p.controls[0].kind, ControlKind::Toggle(true));
     }
@@ -1529,9 +1513,9 @@ mod tests {
         assert!(s.card_pointer(9).is_empty());
         let mut a = open(Page::Audio);
         a.reply(Reply::Audio(audio_state()));
-        a.card_pointer(1);
-        let Body::Cards(p) = a.body() else { panic!() };
-        assert_eq!((p.cursor, p.control), (1, Some(0)), "a click on an audio card enters its controls");
+        let fx = a.card_pointer(1);
+        assert_eq!(requests(&fx).len(), 1, "a click on an audio card toggles its mute");
+        assert!(matches!(requests(&fx)[0], Request::AudioToggleMute { dir: Direction::Input, .. }));
     }
 
     #[test]

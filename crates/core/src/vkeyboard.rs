@@ -43,8 +43,63 @@ pub struct Keyboard {
     pub col: usize,
 }
 
-const LOWER: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-"];
-const UPPER: [&str; 4] = ["1234567890", "QWERTYUIOP", "ASDFGHJKL\"", "ZXCVBNM;:_"];
+/// Letter arrangement of the on-screen keyboard (the system's layout, when known).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    Qwerty,
+    Spanish,
+    Qwertz,
+    Azerty,
+}
+
+impl Layout {
+    /// The arrangement closest to an XKB layout code (`us`, `es`, `de`, `fr`…).
+    pub fn from_xkb(code: &str) -> Layout {
+        match code {
+            "es" | "latam" | "pt" | "br" => Layout::Spanish,
+            "de" | "ch" | "at" | "cz" | "sk" | "hu" | "pl" | "hr" | "si" | "rs" => Layout::Qwertz,
+            "fr" | "be" => Layout::Azerty,
+            _ => Layout::Qwerty,
+        }
+    }
+
+    fn lower(self) -> [&'static str; 4] {
+        match self {
+            Layout::Qwerty => ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-"],
+            Layout::Spanish => ["1234567890", "qwertyuiop", "asdfghjklñ", "zxcvbnm,.-"],
+            Layout::Qwertz => ["1234567890", "qwertzuiop", "asdfghjklö", "yxcvbnm,.-"],
+            Layout::Azerty => ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn,.-'"],
+        }
+    }
+}
+
+static LAYOUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the arrangement every new keyboard starts with.
+pub fn set_layout(layout: Layout) {
+    LAYOUT.store(layout as u8, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn layout() -> Layout {
+    match LAYOUT.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Layout::Spanish,
+        2 => Layout::Qwertz,
+        3 => Layout::Azerty,
+        _ => Layout::Qwerty,
+    }
+}
+
+fn upper_of(row: &str) -> String {
+    row.chars()
+        .map(|c| match c {
+            ',' => ';',
+            '.' => ':',
+            '-' => '_',
+            '\'' => '"',
+            c => c.to_uppercase().next().unwrap_or(c),
+        })
+        .collect()
+}
 const SYMBOLS: [&str; 4] = ["!@#$%^&*()", "[]{}<>/\\|~`", "+=-_;:'\".,", "?¿¡€£¥§°·"];
 
 impl Keyboard {
@@ -54,10 +109,10 @@ impl Keyboard {
 
     /// The key grid of the current layer (four character rows, then the action row).
     pub fn rows(&self) -> Vec<Vec<Key>> {
-        let chars = match self.layer {
-            Layer::Lower => LOWER,
-            Layer::Upper => UPPER,
-            Layer::Symbols => SYMBOLS,
+        let chars: Vec<String> = match self.layer {
+            Layer::Lower => layout().lower().iter().map(|r| r.to_string()).collect(),
+            Layer::Upper => layout().lower().iter().enumerate().map(|(i, r)| if i == 0 { r.to_string() } else { upper_of(r) }).collect(),
+            Layer::Symbols => SYMBOLS.iter().map(|r| r.to_string()).collect(),
         };
         let mut rows: Vec<Vec<Key>> = chars.iter().map(|r| r.chars().take(10).map(Key::Char).collect()).collect();
         rows.push(vec![Key::Shift, Key::Symbols, Key::Space, Key::Backspace, Key::Done]);
@@ -226,5 +281,16 @@ mod tests {
         kb.activate();
         assert_eq!(kb.text, "!");
         assert_eq!(kb.layer, Layer::Symbols);
+    }
+
+    #[test]
+    fn layouts_follow_the_xkb_code() {
+        assert_eq!(Layout::from_xkb("es"), Layout::Spanish);
+        assert_eq!(Layout::from_xkb("de"), Layout::Qwertz);
+        assert_eq!(Layout::from_xkb("fr"), Layout::Azerty);
+        assert_eq!(Layout::from_xkb("us"), Layout::Qwerty);
+        // Rows are checked straight from the tables: the active layout is process-wide state.
+        assert!(Layout::Azerty.lower()[1].starts_with('a'));
+        assert_eq!(upper_of(Layout::Spanish.lower()[2]).chars().last(), Some('Ñ'));
     }
 }

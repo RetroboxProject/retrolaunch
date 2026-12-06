@@ -16,7 +16,7 @@ pub fn migrate(data_dir: &Path, roms_dir: &Path) -> usize {
     let favorites = data_dir.join("favorites.txt");
     if let Ok(text) = std::fs::read_to_string(&favorites) {
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            if gamelist_edit::set_favorite(roms_dir, Path::new(line), true).is_ok() {
+            if gamelist_edit::set_favorite(roms_dir, &[], Path::new(line), true).is_ok() {
                 moved += 1;
             }
         }
@@ -28,7 +28,7 @@ pub fn migrate(data_dir: &Path, roms_dir: &Path) -> usize {
         for (rom, value) in map.section("plays") {
             let Some((stamp, count)) = value.split_once(' ') else { continue };
             let Ok(count) = count.trim().parse::<u32>() else { continue };
-            if gamelist_edit::set_played(roms_dir, Path::new(rom), count, stamp).is_ok() {
+            if gamelist_edit::set_played(roms_dir, &[], Path::new(rom), count, stamp).is_ok() {
                 moved += 1;
             }
         }

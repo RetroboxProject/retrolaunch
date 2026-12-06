@@ -462,7 +462,7 @@ mod tests {
     fn retrobox_groups_come_from_the_yaml_and_ungroup_opts_out() {
         use crate::systems::{HardwareType, SystemInfo};
         let info = |name: &str, group: &str| {
-            Arc::new(SystemInfo { name: name.into(), fullname: name.into(), manufacturer: String::new(), release_year: 0, hw: HardwareType::Console, extensions: vec![], emulators: vec![], group: Some(group.into()) })
+            Arc::new(SystemInfo { name: name.into(), fullname: name.into(), manufacturer: String::new(), release_year: 0, hw: HardwareType::Console, extensions: vec![], emulators: vec![], group: Some(group.into()), path: None, platform: vec![] })
         };
         let mk = |id: &str, p: &str| System { def: Some(info(id, "snes")), ..real(id, &[p]) };
         let systems = || vec![mk("snes", "/roms/snes/a.sfc"), mk("sgb", "/roms/sgb/b.gb"), mk("satellaview", "/roms/satellaview/c.bs")];

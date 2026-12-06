@@ -8,7 +8,6 @@ use std::collections::HashSet;
 pub enum TileKind {
     DigitalClock,
     AnalogClock,
-    Library,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,7 +32,7 @@ impl TileSize {
 impl TileKind {
     pub fn size(self) -> TileSize {
         match self {
-            TileKind::DigitalClock | TileKind::Library => TileSize::Wide,
+            TileKind::DigitalClock => TileSize::Wide,
             TileKind::AnalogClock => TileSize::Medium,
         }
     }
@@ -43,7 +42,7 @@ pub const ROWS: usize = 2;
 
 /// Initial layout (to be configurable from a file in the future).
 pub fn default_tiles() -> Vec<TileKind> {
-    vec![TileKind::DigitalClock, TileKind::AnalogClock, TileKind::Library]
+    vec![TileKind::DigitalClock, TileKind::AnalogClock]
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -171,6 +171,12 @@ fn list_images(system: &Path) -> HashSet<String> {
 
 pub fn scan_system(path: &Path, catalog: &SystemCatalog) -> Option<System> {
     let id = path.file_name()?.to_string_lossy().into_owned();
+    scan_system_as(path, id, catalog)
+}
+
+/// Scans the folder `path` as the system `id` (its folder name is not the id when Retrobox
+/// gives the system a `path` of its own).
+pub fn scan_system_as(path: &Path, id: String, catalog: &SystemCatalog) -> Option<System> {
     let def = catalog.get(&id);
     let mut files = Vec::new();
     collect_files(path, def.as_deref(), &mut files);
@@ -223,10 +229,18 @@ pub fn scan_system(path: &Path, catalog: &SystemCatalog) -> Option<System> {
 
 /// Scans `roms_dir`; returns the systems (even empty ones) sorted by name.
 pub fn scan_roms(roms_dir: &Path, catalog: &SystemCatalog) -> std::io::Result<Vec<System>> {
-    let dirs: Vec<PathBuf> = std::fs::read_dir(roms_dir)?
+    scan_roms_with(roms_dir, catalog, &[])
+}
+
+/// Like [`scan_roms`], plus systems whose folder is elsewhere: `elsewhere` holds their `(id, folder)`,
+/// and the folder of the same name under `roms_dir` is then not read.
+pub fn scan_roms_with(roms_dir: &Path, catalog: &SystemCatalog, elsewhere: &[(String, PathBuf)]) -> std::io::Result<Vec<System>> {
+    let dirs: Vec<(String, PathBuf)> = std::fs::read_dir(roms_dir)?
         .flatten()
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
-        .map(|e| e.path())
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(name, _)| !elsewhere.iter().any(|(id, _)| id == name))
+        .chain(elsewhere.iter().filter(|(_, d)| d.is_dir()).cloned())
         .collect();
     // Several worker threads: scanning is bound by disk latency.
     let workers = 8.min(dirs.len().max(1));
@@ -238,8 +252,8 @@ pub fn scan_roms(roms_dir: &Path, catalog: &SystemCatalog) -> std::io::Result<Ve
                     let mut part = Vec::new();
                     loop {
                         let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(d) = dirs.get(i) else { break };
-                        part.extend(scan_system(d, catalog));
+                        let Some((id, d)) = dirs.get(i) else { break };
+                        part.extend(scan_system_as(d, id.clone(), catalog));
                     }
                     part
                 })

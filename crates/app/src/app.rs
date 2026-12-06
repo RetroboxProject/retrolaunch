@@ -15,7 +15,7 @@ use retrolaunch_core::platform::Platform;
 use retrolaunch_core::launch::{self, PadInfo};
 use retrolaunch_core::retrobox::{self, Install};
 use retrolaunch_core::systems::SystemCatalog;
-use retrolaunch_core::{scan_roms, Button, Config, System};
+use retrolaunch_core::{Button, Config, System};
 use std::sync::Arc;
 use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
@@ -66,7 +66,21 @@ struct State {
     scan_quiet: bool,
     /// Fingerprint of the library at the last scan and the poll in flight.
     model: Model,
-    toast: Option<(String, Instant)>,
+    notices: retrolaunch_core::notify::Notices,
+    /// Mouse position in pixels (while inside the window) and whether the button is down.
+    hover: Option<crate::geom::Pt>,
+    /// Result of a keyboard layout change running in the background: `(layout, variant)` or why not.
+    kb_rx: Option<Receiver<Result<(String, String), String>>>,
+    /// A scrape in progress: its events, the notice that shows it and the game.
+    scrape: Option<(Receiver<crate::scraper::Event>, std::path::PathBuf)>,
+    scrape_queue: std::collections::VecDeque<std::path::PathBuf>,
+    scrape_notice: Option<retrolaunch_core::notify::NoticeId>,
+    /// Systems whose folder is not `<roms_dir>/<id>` (Retrobox's `path`), with that folder.
+    elsewhere: Vec<(String, std::path::PathBuf)>,
+    scrape_total: usize,
+    scrape_done: usize,
+    scrape_failed: usize,
+    pressed: bool,
     theme_dirty: bool,
     /// Active Retrobox installation (integration enabled and found).
     install: Option<Install>,
@@ -321,7 +335,7 @@ impl State {
             retrolaunch_core::metaedit::apply(game, changes);
         }
         let fields = retrolaunch_core::metaedit::xml_fields(changes);
-        if let Some((list, rel)) = gamelist_edit::locate(&self.config.roms_dir, rom) {
+        if let Some((list, rel)) = gamelist_edit::locate(&self.config.roms_dir, &self.config.system_dirs, rom) {
             let borrowed: Vec<gamelist_edit::Field> = fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
             if let Err(e) = gamelist_edit::update_file(&list, &rel, &borrowed) {
                 self.toast(format!("Could not write the gamelist: {e}"));
@@ -330,6 +344,211 @@ impl State {
         }
         self.refresh_collections();
         self.toast("Metadata saved".to_string());
+    }
+
+    /// Scrapes one game (the game menu and the metadata editor).
+    fn start_scrape(&mut self, rom: &std::path::Path) {
+        if self.scrape.is_some() {
+            self.toast("A scrape is already running");
+            return;
+        }
+        if !crate::scraper::available(&self.config.scraper) {
+            self.toast("Scraping needs a SteamGridDB key (Scraping → Accounts) or a build with the ScreenScraper login");
+            return;
+        }
+        self.scrape_total = 1;
+        self.scrape_done = 0;
+        self.scrape_failed = 0;
+        self.scrape_queue.clear();
+        self.scrape_notice = None;
+        self.begin_scrape(rom.to_path_buf());
+    }
+
+    /// Scrapes every game the scraper page's filters select, one after the other.
+    fn start_batch(&mut self) {
+        if self.scrape.is_some() {
+            self.model.msgbox = Some(MsgBox::new(retrolaunch_core::msgbox::MsgIcon::Question, "SCRAPING IS RUNNING. DO YOU WANT TO STOP IT?").button("YES", vec![Effect::ScrapeStop]).button("NO", Vec::new()));
+            return;
+        }
+        if !crate::scraper::available(&self.config.scraper) {
+            self.toast("Scraping needs a SteamGridDB key (Scraping → Accounts) or a build with the ScreenScraper login");
+            return;
+        }
+        let today = retrolaunch_core::calendar::to_days(retrolaunch_core::calendar::today());
+        let cfg = &self.config.scraper;
+        let mut queue = std::collections::VecDeque::new();
+        for sys in self.systems.iter().filter(|s| !s.collection && cfg.includes(&s.id)) {
+            if retrolaunch_core::scrape::system_ids(sys).is_empty() {
+                continue;
+            }
+            queue.extend(sys.games.iter().filter(|g| retrolaunch_core::scrape::selected(g, cfg, today)).map(|g| g.path.clone()));
+        }
+        if queue.is_empty() {
+            self.model.msgbox = Some(MsgBox::notice(retrolaunch_core::msgbox::MsgIcon::Info, "NO GAMES FIT THAT CRITERIA.", "OK"));
+            return;
+        }
+        self.scrape_total = queue.len();
+        self.scrape_done = 0;
+        self.scrape_failed = 0;
+        self.scrape_notice = None;
+        self.scrape_queue = queue;
+        self.next_in_queue();
+    }
+
+    fn next_in_queue(&mut self) {
+        match self.scrape_queue.pop_front() {
+            Some(rom) => self.begin_scrape(rom),
+            None => self.finish_scrape(),
+        }
+    }
+
+    fn finish_scrape(&mut self) {
+        if let Some(id) = self.scrape_notice.take() {
+            self.notices.dismiss(id);
+        }
+        if self.scrape_total > 1 {
+            let (ok, bad) = (self.scrape_done - self.scrape_failed, self.scrape_failed);
+            self.toast(format!("Scraping finished: {ok} done, {bad} without result"));
+        }
+    }
+
+    fn stop_scrape(&mut self) {
+        self.scrape_queue.clear();
+        self.scrape = None;
+        self.finish_scrape();
+    }
+
+    /// Starts the worker for one game.
+    fn begin_scrape(&mut self, rom: std::path::PathBuf) {
+        use retrolaunch_core::notify::{Level, Topic};
+        // The real system of the game (its folder holds the gamelist and the media).
+        let found = self.systems.iter().filter(|s| !s.collection).find_map(|s| s.games.iter().find(|g| g.path == rom).map(|g| (s.path.clone(), retrolaunch_core::scrape::system_ids(s), g.name.clone())));
+        let Some((system_dir, system_ids, game_name)) = found else {
+            self.scrape_failed += 1;
+            self.scrape_done += 1;
+            self.next_in_queue();
+            return;
+        };
+        let lang = std::env::var("LC_ALL").or_else(|_| std::env::var("LANG")).unwrap_or_default();
+        let mut locale = retrolaunch_core::scrape::Locale::from_env(&lang);
+        if !self.config.scraper.region.is_empty() {
+            locale.region = self.config.scraper.region.clone();
+        }
+        let label = if self.scrape_total > 1 { format!("Scraping {}/{}: {game_name}", self.scrape_done + 1, self.scrape_total) } else { format!("Scraping {game_name}…") };
+        match self.scrape_notice {
+            Some(id) => {
+                self.notices.update(id, Some(label), Some(self.scrape_done as f32 / self.scrape_total.max(1) as f32));
+            }
+            None => self.scrape_notice = Some(self.notices.push(Level::Info, Topic::Download, label, None)),
+        }
+        let job = crate::scraper::Job { rom: rom.clone(), system_dir, system_ids, game_name, config: self.config.scraper.clone(), locale };
+        self.scrape = Some((crate::scraper::spawn(job), rom));
+    }
+
+    fn poll_scrape(&mut self) {
+        use crate::scraper::Event;
+        let Some((rx, rom)) = &self.scrape else { return };
+        let rom = rom.clone();
+        let mut done = None;
+        while let Ok(ev) = rx.try_recv() {
+            match ev {
+                Event::Progress(t) => {
+                    if let (Some(id), true) = (self.scrape_notice, self.scrape_total <= 1) {
+                        self.notices.update(id, Some(t), None);
+                    }
+                }
+                Event::Done(r) => done = Some(r),
+            }
+        }
+        let Some(result) = done else { return };
+        self.scrape = None;
+        self.scrape_done += 1;
+        match result {
+            Ok(found) => self.apply_scrape(&rom, found),
+            Err(e) => {
+                self.scrape_failed += 1;
+                if self.scrape_total <= 1 {
+                    self.toast(format!("Scrape failed: {e}"));
+                }
+            }
+        }
+        self.next_in_queue();
+    }
+
+    /// Writes what a scrape found to the gamelist and to the games in memory.
+    fn apply_scrape(&mut self, rom: &std::path::Path, found: crate::scraper::Found) {
+        use retrolaunch_core::scrape::{Media, SCRAPE_DATE};
+        let cfg = self.config.scraper.clone();
+        let stamp = chrono::Local::now().format("%Y%m%dT%H%M%S").to_string();
+        let stem = rom.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut writes: Vec<(String, Option<String>)> = Vec::new();
+        for game in self.systems.iter_mut().flat_map(|s| s.games.iter_mut()).filter(|g| g.path == rom) {
+            let meta = game.meta.get_or_insert_with(Default::default);
+            writes.clear();
+            for (tag, value) in &found.fields {
+                // As EmulationStation: names and descriptions have their own "overwrite" switches;
+                // the other fields are replaced by what was found.
+                let keep = match *tag {
+                    "name" => !cfg.overwrite_names && game.name != stem,
+                    "desc" => !cfg.overwrite_descriptions && meta.desc.is_some(),
+                    _ => false,
+                };
+                if keep {
+                    continue;
+                }
+                writes.push(((*tag).to_string(), Some(value.clone())));
+                match *tag {
+                    "name" => {
+                        game.name = value.clone();
+                        meta.name = Some(value.clone());
+                    }
+                    "desc" => meta.desc = Some(value.clone()),
+                    "genre" => meta.genre = Some(value.clone()),
+                    "developer" => meta.developer = Some(value.clone()),
+                    "publisher" => meta.publisher = Some(value.clone()),
+                    "players" => meta.players = Some(value.clone()),
+                    "releasedate" => meta.releasedate = Some(value.clone()),
+                    "rating" => meta.rating = value.parse().ok(),
+                    _ => {}
+                }
+            }
+            for (kind, rel, file) in &found.media {
+                writes.push((kind.tag().to_string(), Some(rel.clone())));
+                match kind {
+                    Media::Image => {
+                        game.image = Some(file.clone());
+                        meta.image = Some(rel.clone());
+                    }
+                    Media::Thumbnail => {
+                        game.thumbnail = Some(file.clone());
+                        meta.thumbnail = Some(rel.clone());
+                    }
+                    Media::Marquee => {
+                        game.marquee = Some(file.clone());
+                        meta.marquee = Some(rel.clone());
+                    }
+                    Media::Video => meta.video = Some(rel.clone()),
+                    other => {
+                        meta.extra.insert(other.tag().to_string(), rel.clone());
+                    }
+                }
+            }
+            writes.push((SCRAPE_DATE.to_string(), Some(stamp.clone())));
+            meta.extra.insert(SCRAPE_DATE.to_string(), stamp.clone());
+        }
+        if let Some((list, rel)) = gamelist_edit::locate(&self.config.roms_dir, &self.config.system_dirs, rom) {
+            let borrowed: Vec<gamelist_edit::Field> = writes.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            if let Err(e) = gamelist_edit::update_file(&list, &rel, &borrowed) {
+                self.toast(format!("Could not write the gamelist: {e}"));
+                return;
+            }
+        }
+        if self.scrape_total <= 1 {
+            self.refresh_collections();
+            self.toast(format!("Scraped with {}", found.providers.join(" + ")));
+        } else if self.scrape_queue.is_empty() {
+            self.refresh_collections();
+        }
     }
 
     fn create_collection(&mut self, name: &str) {
@@ -379,12 +598,13 @@ impl State {
         }
         let (tx, rx) = channel();
         let dir = self.config.roms_dir.clone();
+        let elsewhere = self.elsewhere.clone();
         let catalog = Arc::clone(&self.catalog);
         self.scan_place = self.model.place(&self.systems);
         self.scan_quiet = quiet;
         // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
         std::thread::spawn(move || {
-                let _ = tx.send(scan_roms(&dir, &catalog));
+                let _ = tx.send(retrolaunch_core::scan_roms_with(&dir, &catalog, &elsewhere));
         });
         self.scan_rx = Some(rx);
     }
@@ -393,7 +613,7 @@ impl State {
     fn record_play(&mut self, rom: &std::path::Path) {
         let stamp = plays::now();
         let Some(count) = plays::bump(&mut self.systems, rom, &stamp) else { return };
-        if let Err(e) = gamelist_edit::set_played(&self.config.roms_dir, rom, count, &stamp) {
+        if let Err(e) = gamelist_edit::set_played(&self.config.roms_dir, &self.config.system_dirs, rom, count, &stamp) {
             eprintln!("could not record the play: {e}");
         }
     }
@@ -680,8 +900,35 @@ impl State {
         }
     }
 
+    /// Changes the system keyboard in the background (it may ask polkit); the result comes back through `kb_rx`.
+    fn set_keyboard(&mut self, layout: String, variant: String) {
+        let (tx, rx) = channel();
+        self.kb_rx = Some(rx);
+        std::thread::spawn(move || {
+            let r = crate::syskbd::set(&layout, &variant).map(|()| (layout, variant));
+            let _ = tx.send(r);
+        });
+    }
+
+    fn poll_keyboard(&mut self) {
+        let Some(rx) = &self.kb_rx else { return };
+        let Ok(result) = rx.try_recv() else { return };
+        self.kb_rx = None;
+        match result {
+            Ok((layout, variant)) => {
+                retrolaunch_core::vkeyboard::set_layout(retrolaunch_core::vkeyboard::Layout::from_xkb(&layout));
+                if let Some(k) = self.model.keyboard.as_mut() {
+                    k.layout = layout;
+                    k.variant = variant;
+                }
+                self.toast("Keyboard layout saved: it applies when the session restarts");
+            }
+            Err(e) => self.toast(format!("Could not change the keyboard: {e}")),
+        }
+    }
+
     fn toast(&mut self, t: impl Into<String>) {
-        self.toast = Some((t.into(), Instant::now()));
+        self.notices.info(t);
     }
 
     fn press(&mut self, b: Button) {
@@ -751,6 +998,13 @@ impl State {
         for e in effects {
             match e {
                 Effect::OpenFeatures(target) => self.open_features(target),
+                Effect::KeyboardVariants(layout) => {
+                    let list = crate::syskbd::variants(&layout);
+                    if !self.model.show_keyboard_variants(list) {
+                        self.set_keyboard(layout, String::new());
+                    }
+                }
+                Effect::SetKeyboard { layout, variant } => self.set_keyboard(layout, variant),
                 Effect::SetFeature { scope, key, value } if key == featuresview::EMULATOR_KEY => self.set_emulator(&scope, value),
                 Effect::SetFeature { scope, key, value } => {
                     if let Err(e) = game_settings::store(&self.feature_store, &scope, &key, value.as_deref()) {
@@ -796,8 +1050,15 @@ impl State {
                 Effect::CreateCollection(name) => self.create_collection(&name),
                 Effect::DeleteCollection(name) => self.delete_collection(&name),
                 Effect::SaveMetadata { rom, changes } => self.save_metadata(&rom, &changes),
+                Effect::Scrape { rom } => self.start_scrape(&rom),
+                Effect::ScrapeBatch => self.start_batch(),
+                Effect::ScrapeStop => self.stop_scrape(),
+                Effect::SetScraper { key, value } => {
+                    self.config.scraper.set(&key, value.as_deref());
+                    self.save_config();
+                }
                 Effect::SetFavorite { path, favorite } => {
-                    if let Err(e) = gamelist_edit::set_favorite(&self.config.roms_dir, &path, favorite) {
+                    if let Err(e) = gamelist_edit::set_favorite(&self.config.roms_dir, &self.config.system_dirs, &path, favorite) {
                         self.toast(format!("Could not write the gamelist: {e}"));
                     }
                 }
@@ -855,19 +1116,27 @@ pub fn run() -> Result<(), String> {
     }
     // Retrobox integration (changes need a restart): its catalog, roms_dir and hidden systems.
     let retrobox_user = dirs.config.parent().map(|p| p.join("retrobox")).unwrap_or_default();
+    let mut elsewhere: Vec<(String, std::path::PathBuf)> = Vec::new();
     let (install, catalog, ignored) = match Install::discover().filter(|_| config.retrobox_integration && platform.retrobox_available()) {
         Some(inst) => {
             let ini = retrobox::Ini::load(std::path::Path::new("/etc/retrobox"), &retrobox_user);
+            let folders = retrobox::Folders::resolve(&ini, &inst.root);
             if !roms_from_cli {
-                if let Some(d) = ini.roms_dir() {
-                    config.roms_dir = d;
-                }
+                config.roms_dir = folders.roms.clone();
             }
             let layers = [inst.systems_dir(), "/etc/retrobox/systems".into(), retrobox_user.join("systems")];
             let mut cat = retrobox::load_catalog(&layers);
             if cat.is_empty() {
                 cat = SystemCatalog::builtin();
             }
+            // Where each system's games really are: its YAML `path`, the PC-game stores' own folder…
+            elsewhere = cat
+                .systems()
+                .map(|s| (s.name.clone(), folders.system_dir(&ini, s)))
+                .filter(|(name, dir)| *dir != config.roms_dir.join(name))
+                .collect();
+            elsewhere.sort();
+            config.system_dirs = elsewhere.iter().map(|(_, d)| d.clone()).collect();
             (Some(inst), cat, ini.ignored_systems())
         }
         None => (None, SystemCatalog::builtin(), Vec::new()),
@@ -879,9 +1148,15 @@ pub fn run() -> Result<(), String> {
     let video = sdl.video()?;
     sdl2::hint::set("SDL_RENDER_SCALE_QUALITY", "1");
     sdl2::hint::set("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+    // Under Retrobox the launcher is the session's shell: Alt+F4 (the window manager's close request)
+    // must not end it, and it always fills the screen as a borderless "windowed fullscreen".
+    let kiosk = install.is_some();
+    if kiosk {
+        sdl2::hint::set("SDL_QUIT_ON_LAST_WINDOW_CLOSE", "0");
+    }
     let mut wb = video.window("RetroLaunch", 1280, 720);
     wb.position_centered().resizable().allow_highdpi();
-    if fullscreen {
+    if fullscreen || kiosk {
         wb.fullscreen_desktop();
     }
     let window = wb.build().map_err(|e| e.to_string())?;
@@ -940,7 +1215,17 @@ pub fn run() -> Result<(), String> {
         scan_place: None,
         scan_quiet: false,
         model: Model::default(),
-        toast: None,
+        notices: Default::default(),
+        hover: None,
+        kb_rx: None,
+        scrape: None,
+        scrape_queue: Default::default(),
+        scrape_notice: None,
+        elsewhere,
+        scrape_total: 0,
+        scrape_done: 0,
+        scrape_failed: 0,
+        pressed: false,
         theme_dirty: true,
         install,
         catalog: Arc::new(catalog),
@@ -981,6 +1266,12 @@ pub fn run() -> Result<(), String> {
         feature_locations,
         feature_store,
     };
+    if st.retrobox_on {
+        st.model.keyboard = crate::syskbd::load();
+        if let Some(k) = &st.model.keyboard {
+            retrolaunch_core::vkeyboard::set_layout(retrolaunch_core::vkeyboard::Layout::from_xkb(&k.layout));
+        }
+    }
     st.model.features_available = !st.features.is_empty();
     st.apps = st.platform.apps();
     st.model.app_names = st.apps.iter().map(|a| a.name.clone()).collect();
@@ -1000,6 +1291,8 @@ pub fn run() -> Result<(), String> {
     #[cfg(debug_assertions)]
     let mut detect_shown = false;
 
+    // `RL_PERF=1` reports the frames whose drawing is slow.
+    let perf_log = std::env::var_os("RL_PERF").is_some();
     'main: loop {
         let mut inputs: Vec<Input> = Vec::new();
         for e in events.poll_iter() {
@@ -1110,7 +1403,8 @@ pub fn run() -> Result<(), String> {
                 Input::Release(b) => st.release(b),
                 Input::Click(p) if !loading && st.running.is_none() => {
                     let p = to_pixels(&gfx, p);
-                    match ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h) {
+                    st.pressed = true;
+                    match ui.hit_at(p) {
                         // Player cards may be dragged: decide on release whether it was a click.
                         Some(retrolaunch_core::nav::Hit::Player(i)) if st.model.players.is_some() => {
                             st.drag = Some(Drag { from: i, start: p, pos: p, active: false });
@@ -1127,11 +1421,13 @@ pub fn run() -> Result<(), String> {
                         d.active |= (p.x - d.start.x).hypot(p.y - d.start.y) > threshold;
                     }
                 }
+                Input::Hover(p) => st.hover = p.map(|p| to_pixels(&gfx, p)),
                 Input::PointerUp(p) => {
+                    st.pressed = false;
                     let p = to_pixels(&gfx, p);
                     if let Some(d) = st.drag.take() {
                         if d.active {
-                            let target = ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h);
+                            let target = ui.hit_at(p);
                             if let Some(retrolaunch_core::nav::Hit::Player(to)) = target {
                                 let fx = st.model.drag_players(d.from, to);
                                 st.apply(fx);
@@ -1157,9 +1453,6 @@ pub fn run() -> Result<(), String> {
         if std::mem::take(&mut st.raise) {
             gfx.canvas.window_mut().raise();
         }
-        if st.toast.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
-            st.toast = None;
-        }
 
         if st.theme_dirty {
             st.theme_dirty = false;
@@ -1181,6 +1474,9 @@ pub fn run() -> Result<(), String> {
         let dt = (now - last).as_secs_f32().min(0.1);
         last = now;
         st.tick_overlay(dt, &mut pads);
+        st.notices.tick(dt);
+        st.poll_keyboard();
+        st.poll_scrape();
         let fx = st.model.tick(dt);
         st.apply(fx);
         gfx.begin_frame();
@@ -1188,7 +1484,6 @@ pub fn run() -> Result<(), String> {
         let pad_activity = pads.activity();
         let pad_charge = pads.charge_levels();
         let link = st.net_status.as_ref().map(retrolaunch_core::status::link);
-        let playing = st.running.as_ref().filter(|_| st.launching.is_none()).map(|r| format!("Playing «{}»…", r.name));
         let view = View {
             systems: &st.systems,
             config: &st.config,
@@ -1200,7 +1495,7 @@ pub fn run() -> Result<(), String> {
             loading,
             launching: st.launching.as_deref(),
             error: st.scan_error.as_deref(),
-            toast: playing.as_deref().or_else(|| st.toast.as_ref().map(|(t, _)| t.as_str())),
+            notices: st.notices.visible(),
             pad_activity: &pad_activity,
             pad_charge: &pad_charge,
             link,
@@ -1208,9 +1503,14 @@ pub fn run() -> Result<(), String> {
             pads: &st.pad_entries,
             overlay: st.overlay.as_ref(),
             identify: st.identify.map(|(i, _)| i),
+            hover: st.hover.map(|p| (p, st.pressed)),
             drag: st.drag.as_ref().filter(|d| d.active).map(|d| (d.from, d.pos)),
         };
+        let drawn = Instant::now();
         ui.draw(&mut gfx, &mut st.model, &view, dt);
+        if perf_log && drawn.elapsed().as_millis() >= 8 {
+            eprintln!("perf: draw took {} ms (menus open: {})", drawn.elapsed().as_millis(), !st.model.menus.is_empty());
+        }
         if let Some(v) = st.viewer.as_mut() {
             v.draw(&mut gfx, ui.k);
         }

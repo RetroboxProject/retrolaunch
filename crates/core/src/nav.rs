@@ -34,17 +34,15 @@ pub enum Tab {
 pub enum DockItem {
     Apps,
     Controllers,
-    Settings,
     Power,
 }
 
 impl DockItem {
-    pub const ALL: [DockItem; 4] = [DockItem::Apps, DockItem::Controllers, DockItem::Settings, DockItem::Power];
+    pub const ALL: [DockItem; 3] = [DockItem::Apps, DockItem::Controllers, DockItem::Power];
     pub fn label(self) -> &'static str {
         match self {
             DockItem::Apps => "Applications",
             DockItem::Controllers => "Controllers",
-            DockItem::Settings => "Settings",
             DockItem::Power => "Power",
         }
     }
@@ -94,6 +92,9 @@ pub enum ChoiceKind {
     Genre,
     Players,
     Theme,
+    /// The system keyboard's layout, then its variant.
+    KeyboardLayout,
+    KeyboardVariant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,6 +108,7 @@ pub enum MenuAction {
     Open(MenuKind),
     OpenApps,
     OpenFeatures(FeatureTarget),
+    OpenScraper,
     /// Put the current game in (or take it out of) the n-th entry of `Model::list_choices`.
     ToggleInList(usize),
     /// Show or hide the n-th collection of the Collections menu (automatic ones first).
@@ -145,7 +147,6 @@ pub enum MenuAction {
     Rescan,
     CycleTheme,
     SetSystemSort(SortKey),
-    ToggleRetrobox,
     OpenSettings(Page),
     Power(PowerAction),
     Nothing,
@@ -159,28 +160,14 @@ impl ChoiceKind {
             ChoiceKind::Genre => "GENRE",
             ChoiceKind::Players => "PLAYERS",
             ChoiceKind::Theme => "THEME",
+            ChoiceKind::KeyboardLayout => "KEYBOARD LAYOUT",
+            ChoiceKind::KeyboardVariant => "KEYBOARD VARIANT",
         }
-    }
-}
-
-fn yes_no(b: bool) -> &'static str {
-    if b {
-        "Yes"
-    } else {
-        "No"
     }
 }
 
 fn sort_label(sort: GameSort, descending: bool) -> String {
     format!("{}, {}", sort.label(), if descending { "descending" } else { "ascending" })
-}
-
-fn on_off(b: bool) -> &'static str {
-    if b {
-        "On"
-    } else {
-        "Off"
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -195,16 +182,21 @@ pub struct MenuItem {
     pub submenu: bool,
     /// A on the row opens the list of its values (←/→ still step through them).
     pub choice: Option<ChoiceKind>,
+    /// A yes/no setting, drawn as a switch.
+    pub toggle: Option<bool>,
 }
 
 impl MenuItem {
     fn new(label: impl Into<String>, action: MenuAction) -> Self {
         let submenu = matches!(action, MenuAction::Open(_));
-        Self { label: label.into(), value: None, action, section: None, submenu, choice: None }
+        Self { label: label.into(), value: None, action, section: None, submenu, choice: None, toggle: None }
     }
     fn with(label: impl Into<String>, value: impl Into<String>, action: MenuAction) -> Self {
         let submenu = matches!(action, MenuAction::Open(_));
-        Self { label: label.into(), value: Some(value.into()), action, section: None, submenu, choice: None }
+        Self { label: label.into(), value: Some(value.into()), action, section: None, submenu, choice: None, toggle: None }
+    }
+    fn switch(label: impl Into<String>, on: bool, action: MenuAction) -> Self {
+        Self { label: label.into(), value: None, action, section: None, submenu: false, choice: None, toggle: Some(on) }
     }
     fn picks(mut self, kind: ChoiceKind) -> Self {
         self.choice = Some(kind);
@@ -216,7 +208,7 @@ impl MenuItem {
     }
     /// Is it also changed with ←/→?
     fn is_cycle(&self) -> bool {
-        self.value.is_some()
+        self.value.is_some() || self.toggle.is_some()
     }
 }
 
@@ -275,11 +267,38 @@ pub enum Hit {
     Answer(bool),
     /// Entry of the game menu (position among its entries).
     GameEntry(usize),
+    /// Tab of the scraper menu.
+    ScraperTab(usize),
+    /// Click or touch outside the open popup: go back one level, or leave a first-level menu.
+    Dismiss,
+    /// Entry of the open value list of a features row.
+    FeaturePick(usize),
+    /// Cell of the date picker.
+    CalCell(usize),
+    /// The date picker's heading (zoom out) or its page arrows (`true`: forward).
+    CalNav(Option<bool>),
+    /// Bottom button of a modal (Back/Cancel, Save/Accept).
+    Footer(Footer),
+}
+
+/// The buttons under a modal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Footer {
+    /// Back / Cancel: acts like B.
+    Back,
+    /// Save / Accept: acts like Start.
+    Accept,
+    /// Scrape the game being edited: acts like Select.
+    Scrape,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Launch { system: usize, game: usize },
+    /// Find the variants of a keyboard layout and offer them.
+    KeyboardVariants(String),
+    /// Set the system keyboard (variant empty: none).
+    SetKeyboard { layout: String, variant: String },
     /// Build and show the features page for `target`; the app owns the data.
     OpenFeatures(FeatureTarget),
     /// Store (or, for `None`, remove) a feature value.
@@ -302,6 +321,14 @@ pub enum Effect {
     DeleteCollection(String),
     /// Write edited metadata of a game to its gamelist (`None` removes the element).
     SaveMetadata { rom: std::path::PathBuf, changes: Vec<(String, Option<String>)> },
+    /// Fetch metadata and media for a game (ScreenScraper / SteamGridDB).
+    Scrape { rom: std::path::PathBuf },
+    /// A scraper setting changed.
+    SetScraper { key: String, value: Option<String> },
+    /// Scrape every game the scraper page's filters select.
+    ScrapeBatch,
+    /// Stop a scrape in progress.
+    ScrapeStop,
     /// Write the favorite flag of a game to its `gamelist.xml`.
     SetFavorite { path: std::path::PathBuf, favorite: bool },
     /// The user agreed to close the open application and start this game.
@@ -435,8 +462,15 @@ pub struct PlayersView {
 pub const PLAYER_COLS: usize = 4;
 
 pub struct Model {
+    /// The system keyboard (Retrobox only), once the app has read it.
+    pub keyboard: Option<crate::keyboard::Layouts>,
+    /// Variants of the layout being picked, and which layout that is.
+    kb_variants: Vec<(String, String)>,
+    kb_layout: String,
     /// Features page, when open.
     pub features: Option<FeaturesView>,
+    /// The scraper menu: its other tabs (the shown one is the features page).
+    pub scraper: Option<crate::scrapermenu::ScraperMenu>,
     /// Whether any feature definitions were found (menu entries are hidden otherwise).
     pub features_available: bool,
     /// Pending "close the open application first?" question for a game.
@@ -476,6 +510,9 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            keyboard: None,
+            kb_variants: Vec::new(),
+            kb_layout: String::new(),
             tab: Tab::Dashboard,
             focus: Focus::Content,
             tiles: dashboard::default_tiles(),
@@ -484,6 +521,7 @@ impl Default for Model {
             games: None,
             menus: vec![],
             features: None,
+            scraper: None,
             features_available: false,
             game_ask: None,
             prompt: None,
@@ -571,6 +609,10 @@ impl Model {
 
     pub fn handle(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
+        // The dock is only reachable on the Gaming tab through the Start menu.
+        if self.tab == Tab::Gaming && self.menus.is_empty() && matches!(self.focus, Focus::Dock(_)) {
+            self.focus = Focus::Content;
+        }
         if let Some(ask) = self.game_ask.take() {
             match b {
                 Button::A => fx.push(Effect::ReplaceForGame { system: ask.system, game: ask.index }),
@@ -602,6 +644,8 @@ impl Model {
             self.handle_players(b, ctx, &mut fx);
         } else if self.apps.is_some() {
             self.handle_apps(b, ctx, &mut fx);
+        } else if self.dock_in_main_menu() {
+            self.handle_menu_dock(b, ctx, &mut fx);
         } else if !self.menus.is_empty() {
             self.handle_menu(b, ctx, &mut fx);
         } else if b == Button::Start {
@@ -661,6 +705,41 @@ impl Model {
                     v.cursor = i;
                 }
                 true
+            }
+            Hit::Dismiss => {
+                if self.menus.len() == 1 && self.menus[0].kind == MenuKind::Main {
+                    self.menus.clear();
+                    self.focus = Focus::Content;
+                    return vec![];
+                }
+                return self.handle(Button::B, ctx);
+            }
+            Hit::Footer(Footer::Back) => return self.handle(Button::B, ctx),
+            Hit::Footer(Footer::Accept) => return self.handle(Button::Start, ctx),
+            Hit::Footer(Footer::Scrape) => return self.handle(Button::Select, ctx),
+            Hit::CalCell(i) => {
+                let out = self.features.as_mut().map(|v| v.calendar_click(i)).unwrap_or(featuresview::Outcome::Nothing);
+                let mut fx = Vec::new();
+                self.features_outcome(out, &mut fx);
+                return fx;
+            }
+            Hit::CalNav(dir) => {
+                if let Some(v) = self.features.as_mut() {
+                    v.calendar_nav(dir);
+                }
+                return vec![];
+            }
+            Hit::FeaturePick(i) => {
+                let out = self.features.as_mut().map(|v| v.pick(i)).unwrap_or(featuresview::Outcome::Nothing);
+                let mut fx = Vec::new();
+                self.features_outcome(out, &mut fx);
+                return fx;
+            }
+            Hit::ScraperTab(i) => {
+                if self.features.as_ref().is_some_and(|v| v.edit.is_none() && v.picker.is_none() && v.calendar.is_none()) {
+                    self.show_scraper_tab(i);
+                }
+                return vec![];
             }
             Hit::Feature(i) => {
                 let out = self.features.as_mut().map(|v| v.pointer(i)).unwrap_or(featuresview::Outcome::Nothing);
@@ -828,8 +907,34 @@ impl Model {
     }
 
     fn handle_features(&mut self, b: Button, fx: &mut Vec<Effect>) {
+        // The scraper menu: L1/R1 change the tab and Start scrapes, unless a list or the keyboard is open.
+        if let (Some(menu), Some(view)) = (self.scraper.as_ref(), self.features.as_ref()) {
+            if view.edit.is_none() && view.picker.is_none() && view.calendar.is_none() {
+                match b {
+                    Button::PageUp | Button::PageDown => {
+                        let to = menu.neighbour(if b == Button::PageUp { -1 } else { 1 });
+                        self.show_scraper_tab(to);
+                        return;
+                    }
+                    Button::Start => {
+                        self.scraper = None;
+                        self.features = None;
+                        fx.push(Effect::ScrapeBatch);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
         let out = self.features.as_mut().map(|v| v.handle(b)).unwrap_or(featuresview::Outcome::Nothing);
         self.features_outcome(out, fx);
+    }
+
+    /// Shows tab `to` of the scraper menu.
+    fn show_scraper_tab(&mut self, to: usize) {
+        if let (Some(menu), Some(view)) = (self.scraper.as_mut(), self.features.take()) {
+            self.features = Some(menu.switch(view, to));
+        }
     }
 
     fn features_outcome(&mut self, out: featuresview::Outcome, fx: &mut Vec<Effect>) {
@@ -837,6 +942,7 @@ impl Model {
             featuresview::Outcome::Nothing => {}
             // A metadata page holds its changes until it is saved.
             featuresview::Outcome::Set { .. } if self.features.as_ref().is_some_and(|v| v.meta.is_some()) => {}
+            featuresview::Outcome::Set { key, value, .. } if self.scraper.is_some() => fx.push(Effect::SetScraper { key, value }),
             featuresview::Outcome::Set { scope, key, value } => fx.push(Effect::SetFeature { scope, key, value }),
             featuresview::Outcome::Save => {
                 if let Some(v) = self.features.take() {
@@ -846,7 +952,19 @@ impl Model {
                     }
                 }
             }
+            featuresview::Outcome::Scrape => {
+                if let Some(v) = self.features.take() {
+                    let changes = v.changes();
+                    if let Some(meta) = v.meta {
+                        if !changes.is_empty() {
+                            fx.push(Effect::SaveMetadata { rom: meta.rom.clone(), changes });
+                        }
+                        fx.push(Effect::Scrape { rom: meta.rom });
+                    }
+                }
+            }
             featuresview::Outcome::Close => {
+                self.scraper = None;
                 let Some(v) = self.features.take() else { return };
                 let changes = v.changes();
                 if let (Some(meta), false) = (v.meta, changes.is_empty()) {
@@ -924,7 +1042,6 @@ impl Model {
                 }
             }
             Button::PageUp | Button::PageDown => self.tab = Tab::Gaming,
-            Button::A if self.tiles.get(self.tile_cursor) == Some(&TileKind::Library) => self.tab = Tab::Gaming,
             _ => {}
         }
     }
@@ -948,7 +1065,6 @@ impl Model {
                         self.players = Some(PlayersView::default());
                         return;
                     }
-                    DockItem::Settings => MenuKind::Settings,
                     DockItem::Power => MenuKind::Power,
                 };
                 self.menus.push(MenuState { kind, cursor: 0 });
@@ -976,16 +1092,13 @@ impl Model {
             Button::Down if cols > 0 => {
                 if cur + cols < n {
                     self.system_cursor = cur + cols;
-                } else if cur / cols == (n - 1) / cols {
-                    self.focus = Focus::Dock(0);
-                } else {
+                } else if cur / cols != (n - 1) / cols {
                     self.system_cursor = n - 1;
                 }
             }
             Button::Left => self.system_cursor = wrap(cur, -1, n),
             Button::Right => self.system_cursor = wrap(cur, 1, n),
             Button::PageUp | Button::PageDown | Button::B => self.tab = Tab::Dashboard,
-            Button::Down => self.focus = Focus::Dock(0),
             Button::Select => self.menus.push(MenuState { kind: MenuKind::SystemSort, cursor: 0 }),
             Button::A => self.enter_system(self.system_cursor, ctx.systems),
             Button::X => {
@@ -1233,7 +1346,13 @@ impl Model {
                 }
                 self.edit_filter(ctx, |f| *f = games::Filter { text: name, ..games::Filter::default() });
             }
-            GameAction::DeleteGame | GameAction::Scrape | GameAction::ViewVideo | GameAction::ViewMedia => {
+            GameAction::Scrape => {
+                self.game_menu = None;
+                if let Some(g) = ctx.systems.get(system).and_then(|s| s.games.get(index)) {
+                    fx.push(Effect::Scrape { rom: g.path.clone() });
+                }
+            }
+            GameAction::DeleteGame | GameAction::ViewVideo | GameAction::ViewMedia => {
                 fx.push(Effect::Toast("NOT AVAILABLE YET".into()));
             }
         }
@@ -1250,7 +1369,7 @@ impl Model {
             MenuKind::Choice(k) => k.title().into(),
             MenuKind::Main => "MAIN MENU".into(),
             MenuKind::GameOptions => "OPTIONS".into(),
-            MenuKind::Settings => "SETTINGS".into(),
+            MenuKind::Settings => "FRONTEND SETTINGS".into(),
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
@@ -1267,35 +1386,37 @@ impl Model {
         let (config, power, retrobox) = (env.config, env.power, env.retrobox);
         match kind {
             MenuKind::Main => {
-                let mut v = vec![MenuItem::new("Settings", Open(MenuKind::Settings)), MenuItem::new("Applications", OpenApps)];
+                let mut v = vec![MenuItem::new("Frontend settings", Open(MenuKind::Settings)).under("FRONTEND")];
+                v.push(MenuItem::new("Scraping", OpenScraper));
+                // System options sit at this level, after the frontend's own settings.
+                let mut system = Vec::new();
+                if let (true, Some(k)) = (retrobox, self.keyboard.as_ref()) {
+                    let mut item = MenuItem::new(format!("Keyboard layout ({})", k.layout), OpenChoice(ChoiceKind::KeyboardLayout));
+                    item.submenu = true;
+                    system.push(item);
+                }
+                for (page, label) in [(Page::Network, "Network"), (Page::Bluetooth, "Bluetooth"), (Page::Audio, "Audio"), (Page::Display, "Display")] {
+                    if page.available(env.caps) {
+                        system.push(MenuItem::new(label, OpenSettings(page)));
+                    }
+                }
                 if self.features_available {
-                    v.push(MenuItem::new("Features (all systems)", OpenFeatures(FeatureTarget::Global)));
+                    v.push(MenuItem::new("Game settings", OpenFeatures(FeatureTarget::Global)));
                 }
                 v.push(MenuItem::new("Collections and game lists", Open(MenuKind::Collections)));
-                v.extend([MenuItem::new("Shut down / restart", Open(MenuKind::Power)), MenuItem::new("Close", Close)]);
+                if let Some(first) = system.first_mut() {
+                    first.section = Some("SYSTEM");
+                }
+                v.extend(system);
+                v.push(MenuItem::new("Shut down / restart", Open(MenuKind::Power)));
                 v
             }
             MenuKind::Settings => {
                 let theme_name = env.themes.iter().find(|t| t.id == config.theme).map_or(config.theme.as_str(), |t| t.name.as_str());
-                let mut v = vec![MenuItem::with("Theme", theme_name, CycleTheme).picks(ChoiceKind::Theme)];
-                v.push(MenuItem::with(
-                    "Default view style",
-                    config.gamelist_view.label(),
-                    CycleViewStyle,
-                ));
-                if retrobox {
-                    v.push(MenuItem::with(
-                        "Retrobox integration (restart)",
-                        if config.retrobox_integration { "Yes" } else { "No" },
-                        ToggleRetrobox,
-                    ));
-                }
-                for (page, label) in [(Page::Network, "Network"), (Page::Bluetooth, "Bluetooth"), (Page::Audio, "Audio"), (Page::Display, "Display")] {
-                    if page.available(env.caps) {
-                        v.push(MenuItem::new(label, OpenSettings(page)));
-                    }
-                }
-                v
+                vec![
+                    MenuItem::with("Theme", theme_name, CycleTheme).picks(ChoiceKind::Theme),
+                    MenuItem::with("Default view style", config.gamelist_view.label(), CycleViewStyle).picks(ChoiceKind::ViewStyle),
+                ]
             }
             MenuKind::GameOptions => {
                 let g = self.games.as_ref();
@@ -1310,7 +1431,7 @@ impl Model {
                 v.push(MenuItem::new("Select random game", RandomGame));
                 v.push(MenuItem::new("Jump to letter", Open(MenuKind::Letters)));
                 v.push(MenuItem::with("Sort games by", g.map_or(String::new(), |g| sort_label(g.sort, g.descending)), CycleGameSort).picks(ChoiceKind::Sort));
-                v.push(MenuItem::with("Favorites first", yes_no(g.is_none_or(|g| g.favorites_first)), ToggleFavoritesFirst));
+                v.push(MenuItem::switch("Favorites first", g.is_none_or(|g| g.favorites_first), ToggleFavoritesFirst));
                 if let Some(first) = v.first_mut().filter(|f| f.section.is_none()) {
                     first.section = Some("NAVIGATION");
                 }
@@ -1336,7 +1457,7 @@ impl Model {
                 }
                 if let (Some(view), true) = (g, self.features_available || env.retrobox) {
                     if env.systems.get(view.system).is_some_and(|s| !s.collection) {
-                        options.push(MenuItem::new("Advanced system options", OpenFeatures(FeatureTarget::System(view.system))));
+                        options.push(MenuItem::new("Additional settings", OpenFeatures(FeatureTarget::System(view.system))));
                     }
                 }
                 if let Some(first) = options.first_mut() {
@@ -1357,7 +1478,7 @@ impl Model {
             MenuKind::FilterOther => {
                 let f = self.games.as_ref().map(|g| g.filter.clone()).unwrap_or_default();
                 vec![
-                    MenuItem::with("Favorites only", yes_no(f.favorites_only), ToggleFilterFavorites),
+                    MenuItem::switch("Favorites only", f.favorites_only, ToggleFilterFavorites),
                     MenuItem::with("Genre", f.genre.unwrap_or_else(|| "All".into()), CycleFilterGenre).picks(ChoiceKind::Genre),
                     MenuItem::with("Players", f.players.unwrap_or_else(|| "All".into()), CycleFilterPlayers).picks(ChoiceKind::Players),
                 ]
@@ -1373,7 +1494,7 @@ impl Model {
                     .enumerate()
                     .map(|(i, n)| {
                         let inside = rom.is_some_and(|r| self.lists.contains(&n, r));
-                        MenuItem::with(n, if inside { "Yes" } else { "No" }, ToggleInList(i))
+                        MenuItem::switch(n, inside, ToggleInList(i))
                     })
                     .collect()
             }
@@ -1389,7 +1510,7 @@ impl Model {
                     MenuItem::new("Sort systems", Open(MenuKind::SystemSort)),
                     MenuItem::with("Start on system", start, Open(MenuKind::StartSystem)),
                 ];
-                v.extend(Flag::ALL.into_iter().map(|f| MenuItem::with(f.label(), on_off(s.flag(f)), ToggleFlag(f))));
+                v.extend(Flag::ALL.into_iter().map(|f| MenuItem::switch(f.label(), s.flag(f), ToggleFlag(f))));
                 v.push(MenuItem::new("Refresh game lists", Rescan).under("GAME LISTS"));
                 v
             }
@@ -1415,7 +1536,7 @@ impl Model {
                 if members.is_empty() {
                     vec![MenuItem::new("No grouped systems", Nothing)]
                 } else {
-                    members.into_iter().map(|(id, name, grouped)| MenuItem::with(name, on_off(grouped), ToggleGrouped(id))).collect()
+                    members.into_iter().map(|(id, name, grouped)| MenuItem::switch(name, grouped, ToggleGrouped(id))).collect()
                 }
             }
             MenuKind::SystemsDisplayed => {
@@ -1423,12 +1544,12 @@ impl Model {
                 let missing: Vec<_> = config.systems.hidden.iter().filter(|h| !ids.iter().any(|(i, _)| i == *h)).map(|h| (h.clone(), h.clone())).collect();
                 ids.extend(missing);
                 ids.sort_by_key(|(_, name)| name.to_lowercase());
-                ids.into_iter().map(|(id, name)| MenuItem::with(name, on_off(!config.systems.hidden.contains(&id)), ToggleSystem(id))).collect()
+                ids.into_iter().map(|(id, name)| MenuItem::switch(name, !config.systems.hidden.contains(&id), ToggleSystem(id))).collect()
             }
             MenuKind::AutoCollections => collections::Auto::ALL
                 .into_iter()
                 .enumerate()
-                .map(|(i, a)| MenuItem::with(a.label(), on_off(collections::auto_enabled(&config.systems, a)), ToggleCollection(i)))
+                .map(|(i, a)| MenuItem::switch(a.label(), collections::auto_enabled(&config.systems, a), ToggleCollection(i)))
                 .collect(),
             MenuKind::CustomCollections => {
                 let offset = collections::Auto::ALL.len();
@@ -1436,7 +1557,7 @@ impl Model {
                 if names.is_empty() {
                     vec![MenuItem::new("No custom collections yet", Nothing)]
                 } else {
-                    names.into_iter().enumerate().map(|(i, n)| MenuItem::with(n.clone(), on_off(collections::custom_enabled(&config.systems, &n)), ToggleCollection(offset + i))).collect()
+                    names.into_iter().enumerate().map(|(i, n)| MenuItem::switch(n.clone(), collections::custom_enabled(&config.systems, &n), ToggleCollection(offset + i))).collect()
                 }
             }
             MenuKind::Power => power.iter().map(|a| MenuItem::new(a.label(), Open(MenuKind::ConfirmPower(*a)))).collect(),
@@ -1468,7 +1589,28 @@ impl Model {
                 (std::iter::once("All".to_string()).chain(values).collect(), at)
             }
             ChoiceKind::Theme => (env.themes.iter().map(|t| t.name.clone()).collect(), env.themes.iter().position(|t| t.id == env.config.theme).unwrap_or(0)),
+            ChoiceKind::KeyboardLayout => {
+                let k = self.keyboard.as_ref();
+                let list = k.map(|k| k.layouts.as_slice()).unwrap_or_default();
+                (list.iter().map(crate::keyboard::label).collect(), k.and_then(|k| list.iter().position(|(c, _)| *c == k.layout)).unwrap_or(0))
+            }
+            ChoiceKind::KeyboardVariant => {
+                let current = self.keyboard.as_ref().map(|k| k.variant.as_str()).unwrap_or_default();
+                let labels = std::iter::once("Default".to_string()).chain(self.kb_variants.iter().map(crate::keyboard::label)).collect();
+                (labels, self.kb_variants.iter().position(|(c, _)| c == current).map_or(0, |p| p + 1))
+            }
         }
+    }
+
+    /// Offers the variants of the layout just picked. Returns `false` when it has none
+    /// (the app then sets the layout straight away).
+    pub fn show_keyboard_variants(&mut self, variants: Vec<(String, String)>) -> bool {
+        if variants.is_empty() {
+            return false;
+        }
+        self.kb_variants = variants;
+        self.menus.push(MenuState { kind: MenuKind::Choice(ChoiceKind::KeyboardVariant), cursor: 0 });
+        true
     }
 
     /// Initials present in the game list, in list order.
@@ -1491,7 +1633,11 @@ impl Model {
         let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
         let items = self.menu_items(top.kind, &env);
         let n = items.len().max(1);
+        let main = self.menus.len() == 1 && top.kind == MenuKind::Main;
         match b {
+            // Past either end of the Start menu the focus goes to the dock.
+            Button::Up if main && top.cursor == 0 => self.focus = Focus::Dock(DockItem::ALL.len() - 1),
+            Button::Down if main && top.cursor + 1 >= n => self.focus = Focus::Dock(0),
             Button::Up => self.menus.last_mut().unwrap().cursor = wrap(top.cursor, -1, n),
             Button::Down => self.menus.last_mut().unwrap().cursor = wrap(top.cursor, 1, n),
             Button::B => {
@@ -1507,6 +1653,41 @@ impl Model {
                     (Button::A, Some(kind)) => self.apply(MenuAction::OpenChoice(kind), ctx, fx),
                     _ => self.apply(item.action.clone(), ctx, fx),
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// Is the dock the focus of the open Start menu?
+    pub fn dock_in_main_menu(&self) -> bool {
+        matches!(self.focus, Focus::Dock(_)) && self.menus.len() == 1 && self.menus[0].kind == MenuKind::Main
+    }
+
+    /// Buttons while the dock under the Start menu has the focus.
+    fn handle_menu_dock(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let Focus::Dock(i) = self.focus else { return };
+        let n = DockItem::ALL.len();
+        let _ = fx;
+        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
+        let last = self.menu_items(MenuKind::Main, &env).len().saturating_sub(1);
+        match b {
+            Button::Left => self.focus = Focus::Dock(i.saturating_sub(1)),
+            Button::Right => self.focus = Focus::Dock((i + 1).min(n - 1)),
+            // Up goes back to the last entry of the menu, Down to the first.
+            Button::Up | Button::Down => {
+                self.focus = Focus::Content;
+                if let Some(m) = self.menus.first_mut() {
+                    m.cursor = if b == Button::Up { last } else { 0 };
+                }
+            }
+            Button::B => self.focus = Focus::Content,
+            Button::Start => {
+                self.focus = Focus::Content;
+                self.menus.clear();
+            }
+            Button::A => {
+                self.handle_dock(Button::A, i);
+                self.focus = Focus::Content;
             }
             _ => {}
         }
@@ -1540,6 +1721,15 @@ impl Model {
                     v.descending = i % 2 == 1;
                     v.reorder(&ctx.systems[v.system]);
                 }
+            }
+            ChoiceKind::KeyboardLayout => {
+                let Some((code, _)) = self.keyboard.as_ref().and_then(|k| k.layouts.get(i)).cloned() else { return };
+                self.kb_layout = code.clone();
+                fx.push(Effect::KeyboardVariants(code));
+            }
+            ChoiceKind::KeyboardVariant => {
+                let variant = i.checked_sub(1).and_then(|p| self.kb_variants.get(p)).map(|(c, _)| c.clone()).unwrap_or_default();
+                fx.push(Effect::SetKeyboard { layout: self.kb_layout.clone(), variant });
             }
             ChoiceKind::ViewStyle => {
                 let Some(style) = ViewStyle::ALL.get(i).copied() else { return };
@@ -1607,6 +1797,13 @@ impl Model {
             MenuAction::OpenFeatures(target) => {
                 self.menus.clear();
                 fx.push(Effect::OpenFeatures(target));
+            }
+            MenuAction::OpenScraper => {
+                self.menus.clear();
+                let systems: Vec<(String, String)> = ctx.systems.iter().filter(|s| !s.collection && !crate::scrape::system_ids(s).is_empty()).map(|s| (s.id.clone(), s.fullname.clone())).collect();
+                let (menu, view) = crate::scrapermenu::ScraperMenu::open(&ctx.config.scraper, &systems);
+                self.scraper = Some(menu);
+                self.features = Some(view);
             }
             MenuAction::OpenApps => {
                 self.menus.clear();
@@ -1748,10 +1945,6 @@ impl Model {
                     fx.push(Effect::SaveConfig);
                 }
             }
-            MenuAction::ToggleRetrobox => {
-                ctx.config.retrobox_integration ^= true;
-                fx.push(Effect::SaveConfig);
-            }
             MenuAction::CycleViewStyle => {
                 if let Some(v) = &self.games {
                     let id = ctx.systems[v.system].id.clone();
@@ -1828,6 +2021,10 @@ mod tests {
         fn long(&mut self, b: Button) -> Vec<Effect> {
             let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], pads: &[], caps: Capabilities::default(), seed: 1 };
             self.model.long_press(b, &mut ctx)
+        }
+        fn click(&mut self, hit: Hit) -> Vec<Effect> {
+            let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], pads: &[], caps: Capabilities::default(), seed: 1 };
+            self.model.pointer(hit, &mut ctx)
         }
         fn press(&mut self, bs: &[Button]) -> Vec<Effect> {
             let mut all = vec![];
@@ -2016,12 +2213,61 @@ mod tests {
     }
 
     #[test]
+    fn start_menu_hands_the_focus_to_the_dock_past_its_ends() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, Start]);
+        assert!(f.model.menus.len() == 1 && !f.model.dock_in_main_menu());
+        f.press(&[Up]);
+        assert!(matches!(f.model.focus, Focus::Dock(2)), "Up from the first entry reaches the dock");
+        f.press(&[Down]);
+        assert!(matches!(f.model.focus, Focus::Content));
+        assert_eq!(f.model.menus[0].cursor, 0, "and Down comes back to the first entry");
+        f.press(&[Up, Right, Left, B]);
+        assert!(matches!(f.model.focus, Focus::Content), "B returns to the menu");
+        let last = f.model.menus[0].cursor;
+        f.press(&[Down; 4]);
+        assert!(f.model.dock_in_main_menu(), "Down past the last entry (from {last})");
+        f.press(&[Right, Right, A]);
+        assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
+    }
+
+    #[test]
+    fn clicking_outside_goes_back_one_level_or_leaves_the_first_menu() {
+        let mut f = Fx::new();
+        f.press(&[Start, Down, Down, A]); // Collections
+        assert_eq!(f.model.menus.len(), 2);
+        f.click(Hit::Dismiss);
+        assert_eq!(f.model.menus.len(), 1, "back to the parent menu");
+        f.click(Hit::Dismiss);
+        assert!(f.model.menus.is_empty(), "the first level closes");
+    }
+
+    #[test]
+    fn keyboard_layout_is_offered_with_retrobox_and_picking_asks_for_variants() {
+        let mut f = Fx::new();
+        f.model.keyboard = Some(crate::keyboard::Layouts { layouts: vec![("es".into(), "Spanish".into()), ("us".into(), "English (US)".into())], layout: "us".into(), variant: String::new() });
+        let env = |retrobox| MenuEnv { config: &f.config, power: &[], retrobox, themes: &[], systems: &f.systems, pads: &[], caps: Capabilities::default() };
+        let has = |retrobox| f.model.menu_items(MenuKind::Main, &env(retrobox)).iter().any(|i| i.label.starts_with("Keyboard layout"));
+        assert!(has(true) && !has(false));
+        let (labels, at) = f.model.choices(ChoiceKind::KeyboardLayout, &env(true));
+        assert_eq!((labels[0].as_str(), at), ("Spanish (es)", 1));
+        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &[], retrobox_available: true, themes: &[], pads: &[], caps: Capabilities::default(), seed: 0 };
+        let mut fx = Vec::new();
+        f.model.pick(ChoiceKind::KeyboardLayout, 0, &mut ctx, &mut fx);
+        assert_eq!(fx, vec![Effect::KeyboardVariants("es".into())]);
+        assert!(f.model.show_keyboard_variants(vec![("dvorak".into(), "Dvorak".into())]));
+        let mut fx = Vec::new();
+        f.model.pick(ChoiceKind::KeyboardVariant, 1, &mut ctx, &mut fx);
+        assert_eq!(fx, vec![Effect::SetKeyboard { layout: "es".into(), variant: "dvorak".into() }]);
+    }
+
+    #[test]
     fn dock_and_power_confirmation() {
         let mut f = Fx::new();
         // Dashboard: go down past the tiles → dock
         f.press(&[Down, Down, Down]);
         assert!(matches!(f.model.focus, Focus::Dock(0)));
-        f.press(&[Right, Right, Right, A]); // Power
+        f.press(&[Right, Right, A]); // Power
         assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
         f.press(&[Down, A]); // Shut down → confirmation
         assert!(matches!(f.model.menus.last().unwrap().kind, MenuKind::ConfirmPower(PowerAction::Shutdown)));
@@ -2258,7 +2504,7 @@ mod tests {
         f.press(&[Down, Down, Down]);
         assert_eq!(f.model.system_cursor, 6);
         f.press(&[Down]);
-        assert!(matches!(f.model.focus, Focus::Dock(0)));
+        assert!(matches!(f.model.focus, Focus::Content), "the dock is hidden in Gaming");
     }
 
     #[test]

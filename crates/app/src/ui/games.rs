@@ -131,5 +131,5 @@ impl Ui {
 fn game_item(game: &Game, origin: bool) -> Item<'_> {
     // In a collection, the system the game belongs to.
     let value = origin.then(|| game.origin.as_ref().map(|o| o.def.as_ref().map_or(o.id.as_str(), |d| d.name.as_str()))).flatten();
-    Item { label: &game.name, image: game.thumbnail.as_ref().or(game.image.as_ref()).map(std::path::PathBuf::as_path), starred: game.favorite, value }
+    Item { label: &game.name, image: game.thumbnail.as_ref().or(game.image.as_ref()).map(std::path::PathBuf::as_path), starred: game.favorite, value, toggle: None, chevron: false }
 }

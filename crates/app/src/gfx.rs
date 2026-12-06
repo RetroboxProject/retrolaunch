@@ -10,6 +10,36 @@ use sdl2::rect::{FRect, Rect as SRect};
 use sdl2::render::{BlendMode, Canvas, Texture, TextureCreator};
 use sdl2::video::{Window, WindowContext};
 use std::collections::{HashMap, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Cheap hasher for the small integer-like keys of the glyph and icon caches (SipHash is wasted on them).
+#[derive(Default)]
+struct FastHasher(u64);
+
+impl Hasher for FastHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ u64::from(*b)).wrapping_mul(0x517c_c1b7_2722_0a95);
+        }
+    }
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ u64::from(i)).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+    fn write_u8(&mut self, i: u8) {
+        self.write_u32(u32::from(i));
+    }
+    fn write_i32(&mut self, i: i32) {
+        self.write_u32(i as u32);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.write_u32(i as u32);
+    }
+}
+
+type FastMap<K, V> = HashMap<K, V, BuildHasherDefault<FastHasher>>;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use tiny_skia as sk;
@@ -77,14 +107,16 @@ struct Decoded {
 
 pub struct Gfx {
     pub canvas: Canvas<Window>,
+    /// Transform of everything drawn until it is reset.
+    pub fx: Fx,
     tc: &'static TextureCreator<WindowContext>,
     fonts: [fontdue::Font; 2],
-    glyphs: HashMap<(FontId, u32, char), Glyph>,
+    glyphs: FastMap<(FontId, u32, char), Glyph>,
     fills: HashMap<i32, RoundTex>,
     strokes: HashMap<(i32, i32), RoundTex>,
     shadows: HashMap<(i32, i32, i32, i32), Texture<'static>>,
-    icons: HashMap<(Icon, i32), Texture<'static>>,
-    svgs: HashMap<(crate::svg::Svg, i32), Texture<'static>>,
+    icons: FastMap<(Icon, i32), Texture<'static>>,
+    svgs: FastMap<(crate::svg::Svg, i32), Texture<'static>>,
     images: HashMap<ImgKey, ImgState>,
     queue: VecDeque<ImgKey>,
     in_flight: usize,
@@ -185,6 +217,32 @@ fn box_blur_alpha(buf: &mut [u8], w: usize, h: usize, radius: usize) {
     }
 }
 
+/// A transform applied to everything drawn while it is set: fade, scale about a
+/// pivot and a shift. Used for the menus' pop-in and for page transitions.
+#[derive(Clone, Copy, Debug)]
+pub struct Fx {
+    pub alpha: f32,
+    pub scale: f32,
+    pub pivot: Pt,
+    pub dx: f32,
+    pub dy: f32,
+}
+
+impl Fx {
+    pub const NONE: Fx = Fx { alpha: 1.0, scale: 1.0, pivot: Pt { x: 0.0, y: 0.0 }, dx: 0.0, dy: 0.0 };
+
+    fn xy(&self, x: f32, y: f32) -> (f32, f32) {
+        (self.pivot.x + (x - self.pivot.x) * self.scale + self.dx, self.pivot.y + (y - self.pivot.y) * self.scale + self.dy)
+    }
+    fn rect(&self, r: Rect) -> Rect {
+        let (x, y) = self.xy(r.x, r.y);
+        Rect::new(x, y, r.w * self.scale, r.h * self.scale)
+    }
+    fn color(&self, c: Color) -> Color {
+        Color { a: (f32::from(c.a) * self.alpha.clamp(0.0, 1.0)).round() as u8, ..c }
+    }
+}
+
 impl Gfx {
     pub fn new(canvas: Canvas<Window>, regular: Vec<u8>, bold: Vec<u8>) -> Result<Self, String> {
         // The texture creator lives for the whole program: it is leaked to get 'static textures.
@@ -195,12 +253,13 @@ impl Gfx {
             canvas,
             tc,
             fonts: [load(regular)?, load(bold)?],
-            glyphs: HashMap::new(),
+            glyphs: FastMap::default(),
             fills: HashMap::new(),
             strokes: HashMap::new(),
             shadows: HashMap::new(),
-            icons: HashMap::new(),
-            svgs: HashMap::new(),
+            icons: FastMap::default(),
+            svgs: FastMap::default(),
+            fx: Fx::NONE,
             images: HashMap::new(),
             queue: VecDeque::new(),
             in_flight: 0,
@@ -302,6 +361,7 @@ impl Gfx {
     }
 
     pub fn fill_rrect(&mut self, rect: Rect, radius: f32, color: Color) {
+        let (rect, radius, color) = (self.fx.rect(rect), radius * self.fx.scale, self.fx.color(color));
         if rect.w <= 0.0 || rect.h <= 0.0 || color.a == 0 {
             return;
         }
@@ -318,6 +378,7 @@ impl Gfx {
     }
 
     pub fn stroke_rrect(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+        let (rect, radius, width, color) = (self.fx.rect(rect), radius * self.fx.scale, width * self.fx.scale, self.fx.color(color));
         if rect.w <= 0.0 || rect.h <= 0.0 || color.a == 0 {
             return;
         }
@@ -345,11 +406,20 @@ impl Gfx {
 
     /// Sombra suave (rrect desenfocado) bajo `rect`.
     pub fn shadow(&mut self, rect: Rect, radius: f32, blur: f32, dy: f32, color: Color) {
+        // The cached blur is made at the nominal (unscaled) size and stretched, so a scale
+        // animation never blurs a new texture.
+        let sc = self.fx.scale;
+        let nominal = rect;
+        let (rect, dy, color) = (self.fx.rect(rect), dy * sc, self.fx.color(color));
         if color.a == 0 || rect.w < 2.0 || rect.h < 2.0 {
             return;
         }
         let b = blur.round().max(1.0) as i32;
-        let key = (rect.w.round() as i32, rect.h.round() as i32, radius.round() as i32, b);
+        // Sizes are rounded to steps of 16 px and the blurred texture stretched to fit.
+        let q = |v: f32| ((v / 16.0).round() as i32 * 16).max(16);
+        let (qw, qh) = (q(nominal.w), q(nominal.h));
+        let (sx, sy) = (rect.w / qw as f32, rect.h / qh as f32);
+        let key = (qw, qh, radius.round() as i32, b);
         let pad = b * 2;
         if !self.shadows.contains_key(&key) {
             let (w, h) = ((key.0 + 2 * pad) as u32, (key.1 + 2 * pad) as u32);
@@ -372,11 +442,12 @@ impl Gfx {
         if let Some(t) = self.shadows.get_mut(&key) {
             t.set_color_mod(color.r, color.g, color.b);
             t.set_alpha_mod(color.a);
-            let _ = self.canvas.copy_f(t, None, FRect::new(rect.x - pad as f32, rect.y + dy - pad as f32, (key.0 + 2 * pad) as f32, (key.1 + 2 * pad) as f32));
+            let _ = self.canvas.copy_f(t, None, FRect::new(rect.x - pad as f32 * sx, rect.y + dy - pad as f32 * sy, (key.0 + 2 * pad) as f32 * sx, (key.1 + 2 * pad) as f32 * sy));
         }
     }
 
     pub fn clip(&mut self, r: Option<Rect>) {
+        let r = r.map(|r| self.fx.rect(r));
         self.canvas.set_clip_rect(r.map(|r| SRect::new(r.x.floor() as i32, r.y.floor() as i32, r.w.ceil().max(1.0) as u32, r.h.ceil().max(1.0) as u32)));
     }
 
@@ -418,18 +489,23 @@ impl Gfx {
 
     /// Draws a line with its top-left corner at `(x, y)`; returns the width.
     pub fn text(&mut self, s: &str, font: FontId, px: f32, color: Color, x: f32, y: f32) -> f32 {
+        // Glyphs are rasterised once at the nominal size and scaled on the GPU, so a scale
+        // animation never makes new glyph textures.
+        let scale = self.fx.scale;
+        let ((x, y), color) = (self.fx.xy(x, y), self.fx.color(color));
         let p = px.round().max(1.0) as u32;
         let ascent = self.fonts[font as usize].horizontal_line_metrics(p as f32).map_or(p as f32 * 0.95, |m| m.ascent);
-        let base = y + ascent;
+        let base = y + ascent * scale;
         let mut pen = x;
         let mut prev: Option<char> = None;
         for c in s.chars() {
             if let Some(pc) = prev {
-                pen += self.fonts[font as usize].horizontal_kern(pc, c, p as f32).unwrap_or(0.0);
+                pen += self.fonts[font as usize].horizontal_kern(pc, c, p as f32).unwrap_or(0.0) * scale;
             }
-            let g = self.glyph(font, p, c);
-            let (gw, gh, xmin, ymin, adv) = (g.w, g.h, g.xmin, g.ymin, g.advance);
-            if let Some(t) = self.glyphs.get_mut(&(font, p, c)).and_then(|g| g.tex.as_mut()) {
+            self.glyph(font, p, c);
+            let Some(g) = self.glyphs.get_mut(&(font, p, c)) else { continue };
+            let (gw, gh, xmin, ymin, adv) = (g.w * scale, g.h * scale, g.xmin * scale, g.ymin * scale, g.advance * scale);
+            if let Some(t) = g.tex.as_mut() {
                 t.set_color_mod(color.r, color.g, color.b);
                 t.set_alpha_mod(color.a);
                 let _ = self.canvas.copy_f(t, None, FRect::new((pen + xmin).round(), (base - gh - ymin).round(), gw, gh));
@@ -437,7 +513,7 @@ impl Gfx {
             pen += adv;
             prev = Some(c);
         }
-        pen - x
+        (pen - x) / scale
     }
 
     /// Anchored text: `ax`/`ay` in 0..1 (0 = left/top, .5 = center, 1 = right/bottom).
@@ -454,20 +530,30 @@ impl Gfx {
         if self.text_width(s, font, px) <= max_w {
             return s.to_string();
         }
-        let mut chars: Vec<char> = s.chars().collect();
-        while !chars.is_empty() {
-            chars.pop();
-            let cand: String = chars.iter().collect::<String>().trim_end().to_string() + "…";
-            if self.text_width(&cand, font, px) <= max_w {
-                return cand;
+        // Longest prefix that fits with the ellipsis (widths only grow with the length).
+        let chars: Vec<char> = s.chars().collect();
+        let cut = |n: usize| chars[..n].iter().collect::<String>().trim_end().to_string() + "…";
+        let (mut lo, mut hi) = (0, chars.len());
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if self.text_width(&cut(mid), font, px) <= max_w {
+                lo = mid;
+            } else {
+                hi = mid - 1;
             }
         }
-        "…".to_string()
+        cut(lo)
     }
 
     pub fn text_fit(&mut self, s: &str, font: FontId, px: f32, color: Color, rect: Rect, ax: f32) -> f32 {
-        let t = self.ellipsize(s, font, px, rect.w);
-        let w = self.text_width(&t, font, px);
+        let full = self.text_width(s, font, px);
+        let (t, w) = if full <= rect.w {
+            (std::borrow::Cow::Borrowed(s), full)
+        } else {
+            let t = self.ellipsize(s, font, px, rect.w);
+            let w = self.text_width(&t, font, px);
+            (std::borrow::Cow::Owned(t), w)
+        };
         let h = self.line_height(font, px);
         self.text(&t, font, px, color, rect.x + (rect.w - w) * ax, rect.y + (rect.h - h) / 2.0);
         w
@@ -775,8 +861,10 @@ impl Gfx {
     }
 
     pub fn icon(&mut self, icon: Icon, rect: Rect, color: Color) {
+        // Rasterised at the nominal size (see `text`), drawn at the scaled one.
         let px = rect.w.min(rect.h).round() as i32;
-        let side = px as f32;
+        let (rect, color) = (self.fx.rect(rect), self.fx.color(color));
+        let side = rect.w.min(rect.h);
         let r = Rect::from_center(rect.center(), side, side);
         self.ensure_icon(icon, px);
         if let Some(t) = self.icons.get_mut(&(icon, px)) {
@@ -789,7 +877,9 @@ impl Gfx {
     /// Draws a vector icon tinted `color` into the largest square of `rect`.
     pub fn svg(&mut self, icon: crate::svg::Svg, rect: Rect, color: Color) {
         let px = rect.w.min(rect.h).round() as i32;
-        let r = Rect::from_center(rect.center(), px as f32, px as f32);
+        let (rect, color) = (self.fx.rect(rect), self.fx.color(color));
+        let side = rect.w.min(rect.h);
+        let r = Rect::from_center(rect.center(), side, side);
         if !self.svgs.contains_key(&(icon, px)) {
             let side = px.max(4) as u32;
             if let Some(t) = icon.render(side).and_then(|rgba| self.texture_from_rgba(side, side, &rgba)) {
@@ -808,6 +898,7 @@ impl Gfx {
     /// Draws the image if already loaded (requests it in the background otherwise).
     /// `round` = % of the short side used to round the corners (0 = none).
     pub fn image(&mut self, path: &Path, rect: Rect, fit: Fit, round: u8) -> bool {
+        let (rect, alpha) = (self.fx.rect(rect), (255.0 * self.fx.alpha.clamp(0.0, 1.0)).round() as u8);
         let key: ImgKey = (path.to_path_buf(), round);
         match self.images.get_mut(&key) {
             None => {
@@ -831,7 +922,7 @@ impl Gfx {
                     }
                 };
                 tex.set_color_mod(255, 255, 255);
-                tex.set_alpha_mod(255);
+                tex.set_alpha_mod(alpha);
                 let _ = self.canvas.copy_f(tex, src, FRect::new(dst.x, dst.y, dst.w, dst.h));
                 true
             }

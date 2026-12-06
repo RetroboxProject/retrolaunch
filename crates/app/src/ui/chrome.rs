@@ -120,25 +120,24 @@ impl Ui {
         let items = [
             (DockItem::Apps, Icon::Apps),
             (DockItem::Controllers, Icon::Gamepad),
-            (DockItem::Settings, Icon::Gear),
             (DockItem::Power, Icon::Power),
         ];
         let palette = |i: usize| c.tile_palette[[4, 1, 7, 0][i % 4] % c.tile_palette.len()];
-            let (slot, d) = (66.0 * k, 50.0 * k);
-            let pill = Rect::from_center(area.center(), slot * items.len() as f32 + 20.0 * k, 68.0 * k);
+            let (slot, d) = (50.0 * k, 38.0 * k);
+            let pill = Rect::from_center(area.center(), slot * items.len() as f32 + 16.0 * k, 52.0 * k);
             self.card(g, pill, pill.h / 2.0, c.surface);
             for (i, (item, icon)) in items.iter().enumerate() {
-                let center = pt(pill.x + 10.0 * k + slot * (i as f32 + 0.5), pill.center().y);
+                let center = pt(pill.x + 8.0 * k + slot * (i as f32 + 0.5), pill.center().y);
                 let focused = model.focus == Focus::Dock(i);
                 let seg = Rect::from_center(center, slot, pill.h);
                 if focused {
                     let r = Rect::from_center(center, d + 4.0 * k, d + 4.0 * k);
                     g.fill_rrect(r.expand(4.0 * k), r.w / 2.0 + 4.0 * k, c.accent.with_alpha_mul(0.28));
                     g.fill_rrect(r, r.w / 2.0, c.accent);
-                    g.icon(*icon, Rect::from_center(center, 28.0 * k, 28.0 * k), c.accent_text);
-                    g.text_anchored(item.label(), FontId::Bold, 17.0 * k, c.on_bg, pt(center.x, pill.y - 16.0 * k), 0.5, 0.5);
+                    g.icon(*icon, Rect::from_center(center, 22.0 * k, 22.0 * k), c.accent_text);
+                    g.text_anchored(item.label(), FontId::Bold, 17.0 * k, c.on_bg, pt(center.x, pill.y - 14.0 * k), 0.5, 0.5);
                 } else {
-                    g.icon(*icon, Rect::from_center(center, 26.0 * k, 26.0 * k), palette(i));
+                    g.icon(*icon, Rect::from_center(center, 22.0 * k, 22.0 * k), palette(i));
                 }
                 self.hits.push((seg, Hit::Dock(i)));
             }
@@ -184,6 +183,15 @@ pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
     if let Some(f) = &model.features {
         if f.edit.is_some() {
             return vec![("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Start", "OK"), ("B", "Cancel")];
+        }
+        if f.calendar.is_some() {
+            return vec![("D-pad", "Move"), ("A", "Zoom in"), ("Y", "Zoom out"), ("L1 R1", "Page"), ("Select", "Today"), ("X", "Clear"), ("Start", "Select"), ("B", "Cancel")];
+        }
+        if f.picker.is_some() {
+            return vec![("A", "Choose"), ("B", "Cancel")];
+        }
+        if model.scraper.is_some() {
+            return vec![("< >", "Change"), ("A", "Edit"), ("L1 R1", "Tab"), ("Start", "Scrape now"), ("B", "Back")];
         }
         if f.meta.is_some() {
             return vec![("< >", "Change"), ("A", "Edit"), ("X", "Clear"), ("Start", "Save"), ("B", "Back")];

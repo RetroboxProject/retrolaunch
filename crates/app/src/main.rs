@@ -5,7 +5,9 @@ mod geom;
 mod gfx;
 mod input;
 mod launcher;
+mod scraper;
 mod svg;
+mod syskbd;
 mod ui;
 mod viewer;
 

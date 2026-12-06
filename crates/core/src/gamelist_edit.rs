@@ -25,7 +25,11 @@ pub fn relative_path(system_dir: &Path, rom: &Path) -> Option<String> {
 
 /// `gamelist.xml` of the system folder that holds `rom` (the first folder under
 /// `roms_dir`) and the game's path inside it.
-pub fn locate(roms_dir: &Path, rom: &Path) -> Option<(std::path::PathBuf, String)> {
+pub fn locate(roms_dir: &Path, extra: &[std::path::PathBuf], rom: &Path) -> Option<(std::path::PathBuf, String)> {
+    // A system whose folder lives elsewhere (Retrobox's `path`, PC-game stores).
+    if let Some(system) = extra.iter().find(|d| rom.starts_with(d)) {
+        return Some((system.join("gamelist.xml"), relative_path(system, rom)?));
+    }
     let rel = rom.strip_prefix(roms_dir).ok()?;
     let system = roms_dir.join(rel.components().next()?);
     let inner = relative_path(&system, rom)?;
@@ -33,14 +37,14 @@ pub fn locate(roms_dir: &Path, rom: &Path) -> Option<(std::path::PathBuf, String
 }
 
 /// Stores the favorite flag of `rom`: written as `true`, removed when false.
-pub fn set_favorite(roms_dir: &Path, rom: &Path, favorite: bool) -> std::io::Result<()> {
-    let Some((list, rel)) = locate(roms_dir, rom) else { return Ok(()) };
+pub fn set_favorite(roms_dir: &Path, extra: &[std::path::PathBuf], rom: &Path, favorite: bool) -> std::io::Result<()> {
+    let Some((list, rel)) = locate(roms_dir, extra, rom) else { return Ok(()) };
     update_file(&list, &rel, &[("favorite", favorite.then(|| "true".to_string()))])
 }
 
 /// Stores the play count and last-played time of `rom`.
-pub fn set_played(roms_dir: &Path, rom: &Path, count: u32, stamp: &str) -> std::io::Result<()> {
-    let Some((list, rel)) = locate(roms_dir, rom) else { return Ok(()) };
+pub fn set_played(roms_dir: &Path, extra: &[std::path::PathBuf], rom: &Path, count: u32, stamp: &str) -> std::io::Result<()> {
+    let Some((list, rel)) = locate(roms_dir, extra, rom) else { return Ok(()) };
     update_file(&list, &rel, &[("playcount", Some(count.to_string())), ("lastplayed", Some(stamp.to_string()))])
 }
 
@@ -159,9 +163,12 @@ mod tests {
 
     #[test]
     fn locates_the_system_gamelist() {
-        let (list, rel) = locate(Path::new("/roms"), Path::new("/roms/snes/sub/x.sfc")).unwrap();
+        let (list, rel) = locate(Path::new("/roms"), &[], Path::new("/roms/snes/sub/x.sfc")).unwrap();
+        let other = std::path::PathBuf::from("/games/steam");
+        let (list2, rel2) = locate(Path::new("/roms"), &[other], Path::new("/games/steam/a/b.desktop")).unwrap();
+        assert_eq!((list2, rel2.as_str()), (std::path::PathBuf::from("/games/steam/gamelist.xml"), "./a/b.desktop"));
         assert_eq!((list, rel.as_str()), (Path::new("/roms/snes/gamelist.xml").to_path_buf(), "./sub/x.sfc"));
-        assert!(locate(Path::new("/roms"), Path::new("/elsewhere/x.sfc")).is_none());
+        assert!(locate(Path::new("/roms"), &[], Path::new("/elsewhere/x.sfc")).is_none());
     }
 
     #[test]

@@ -6,22 +6,24 @@ use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx};
 use crate::svg::Svg;
 use retrolaunch_core::gamemenu::{GameAction, Row};
-use retrolaunch_core::nav::{Hit, Model};
+use retrolaunch_core::nav::{Footer, Hit, Model};
 use retrolaunch_theme::Color;
 
-fn icon_of(a: &GameAction) -> Option<Svg> {
-    Some(match a {
-        GameAction::ViewManual | GameAction::ViewMagazine | GameAction::ViewMap | GameAction::ViewMedia => Svg::BookOpen,
+fn icon_of(a: &GameAction) -> Svg {
+    match a {
+        GameAction::ViewManual | GameAction::ViewMagazine => Svg::BookOpen,
+        GameAction::ViewMap => Svg::Globe,
+        GameAction::ViewMedia => Svg::Image,
         GameAction::ViewVideo => Svg::Play,
         GameAction::Launch => Svg::Disc,
-        GameAction::FindSimilar => Svg::History,
+        GameAction::FindSimilar => Svg::Search,
         GameAction::DeleteGame => Svg::Delete,
-        GameAction::ToggleFavorite => Svg::Trophy,
+        GameAction::ToggleFavorite => Svg::Star,
         GameAction::ToggleCollection(_) | GameAction::AddToCustom => Svg::Save,
-        GameAction::Scrape => Svg::Download,
+        GameAction::Scrape => Svg::Camera,
         GameAction::Advanced => Svg::Settings,
-        GameAction::EditMetadata => Svg::Keyboard,
-    })
+        GameAction::EditMetadata => Svg::Edit,
+    }
 }
 
 impl Ui {
@@ -54,7 +56,11 @@ impl Ui {
                 }
             }
         }
-        let area = Rect::new(panel.x, head.bottom() + 16.0 * k, panel.w, panel.bottom() - head.bottom() - 30.0 * k);
+        let back = Rect::new(panel.x + 20.0 * k, panel.bottom() - 58.0 * k, panel.w - 40.0 * k, 40.0 * k);
+        g.fill_rrect(back, back.h / 2.0, c.text_dim.with_alpha_mul(0.18));
+        g.text_fit("Back", FontId::Bold, 17.0 * k, c.text, back.shrink_xy(10.0 * k, 0.0), 0.5);
+        self.hits.push((back, Hit::Footer(Footer::Back)));
+        let area = Rect::new(panel.x, head.bottom() + 16.0 * k, panel.w, panel.bottom() - head.bottom() - 82.0 * k);
         let sel_bottom = placed.iter().find(|(_, _, n)| *n == Some(menu.cursor)).map_or(0.0, |(y, h, _)| y + h);
         let offset = (sel_bottom - area.h).max(0.0);
         g.clip(Some(area));
@@ -75,10 +81,8 @@ impl Ui {
                     }
                     let fg = if selected { c.accent_text } else { c.text };
                     let mut text_x = r.x + 14.0 * k;
-                    if let Some(icon) = icon_of(&e.action) {
-                        g.svg(icon, Rect::from_center(pt(text_x + 10.0 * k, r.center().y), 22.0 * k, 22.0 * k), fg);
-                        text_x += 34.0 * k;
-                    }
+                    g.svg(icon_of(&e.action), Rect::from_center(pt(text_x + 10.0 * k, r.center().y), 22.0 * k, 22.0 * k), fg);
+                    text_x += 34.0 * k;
                     let label = g.ellipsize(&e.label, FontId::Regular, 17.0 * k, r.right() - text_x - 14.0 * k);
                     g.text_anchored(&label, FontId::Regular, 17.0 * k, fg, pt(text_x, r.center().y), 0.0, 0.5);
                     if let Some(n) = n {

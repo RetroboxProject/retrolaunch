@@ -1,5 +1,5 @@
 //! Vector icons: Remix Icon 4.5.0 (Apache License 2.0, `assets/icons/LICENSE-remixicon`)
-//! and a few of Lucide's (ISC), built into the binary and rasterized with
+//! a few of Lucide's (ISC) and some plain ones drawn for this project (`own-*.svg`), built into the binary and rasterized with
 //! NanoSVG, as EmulationStation does. They are drawn as a mask in the colour of
 //! the text next to them.
 
@@ -13,7 +13,6 @@ pub enum Svg {
     Refresh,
     Power,
     Close,
-    Sun,
     Moon,
     Keyboard,
     Skip,
@@ -24,9 +23,23 @@ pub enum Svg {
     Info,
     Save,
     History,
-    Trophy,
     Disc,
     Restart,
+    Wifi,
+    Volume,
+    Check,
+    Camera,
+    Bluetooth,
+    Monitor,
+    Search,
+    Filter,
+    Star,
+    Shuffle,
+    List,
+    Edit,
+    Image,
+    Globe,
+    Palette,
 }
 
 macro_rules! icon {
@@ -45,7 +58,6 @@ impl Svg {
             Svg::Refresh => icon!("reset-right-line"),
             Svg::Power => icon!("shut-down-line"),
             Svg::Close => icon!("close-line"),
-            Svg::Sun => icon!("sun"),
             Svg::Moon => icon!("moon-line"),
             Svg::Keyboard => icon!("keyboard"),
             Svg::Skip => icon!("skip-right-line"),
@@ -56,9 +68,23 @@ impl Svg {
             Svg::Info => icon!("information-line"),
             Svg::Save => icon!("save-line"),
             Svg::History => icon!("history-line"),
-            Svg::Trophy => icon!("trophy"),
             Svg::Disc => icon!("disc-3"),
             Svg::Restart => icon!("reset-left-line"),
+            Svg::Wifi => icon!("signal-wifi-high-line"),
+            Svg::Volume => icon!("volume-up-line"),
+            Svg::Check => icon!("check-line"),
+            Svg::Camera => icon!("camera-line"),
+            Svg::Bluetooth => icon!("own-bluetooth"),
+            Svg::Monitor => icon!("own-monitor"),
+            Svg::Search => icon!("own-search"),
+            Svg::Filter => icon!("own-filter"),
+            Svg::Star => icon!("own-star"),
+            Svg::Shuffle => icon!("own-shuffle"),
+            Svg::List => icon!("own-list"),
+            Svg::Edit => icon!("own-edit"),
+            Svg::Image => icon!("own-image"),
+            Svg::Globe => icon!("own-globe"),
+            Svg::Palette => icon!("own-palette"),
         }
     }
 

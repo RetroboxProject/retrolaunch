@@ -2,6 +2,7 @@
 //! modals, plus the modal frame and the carousel layout they all use.
 
 use super::Ui;
+use retrolaunch_core::nav::{Footer, Hit};
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
 use retrolaunch_core::cards::window_start;
@@ -9,6 +10,8 @@ use retrolaunch_core::settings::{CardIcon, Tone};
 use retrolaunch_theme::Color;
 
 /// Card height and width at design scale.
+/// Height reserved under a modal for its buttons.
+pub(super) const FOOTER_H: f32 = 64.0;
 pub const CARD_H: f32 = 256.0;
 pub const CARD_W: f32 = 200.0;
 pub const CARD_GAP: f32 = 16.0;
@@ -133,11 +136,56 @@ impl Ui {
 
     /// Opaque modal panel with a centered title and optional subtitle. Returns
     /// the panel rectangle; the caller fills it.
+    /// Buttons under a modal panel, centred: Back/Cancel and, when it applies, Save/Accept.
+    pub(super) fn footer(&mut self, g: &mut Gfx, panel: Rect, buttons: &[(&str, Footer)]) {
+        let (k, c) = (self.k, self.theme.colors.clone());
+        let (bw, gap) = (170.0 * k, 14.0 * k);
+        let n = buttons.len() as f32;
+        let mut x = panel.center().x - (n * bw + (n - 1.0) * gap) / 2.0;
+        for (label, which) in buttons {
+            let r = Rect::new(x, panel.bottom() + 12.0 * k, bw, 40.0 * k);
+            x += bw + gap;
+            let primary = *which == Footer::Accept;
+            g.fill_rrect(r, r.h / 2.0, if primary { c.accent } else { Color { a: 255, ..c.surface } });
+            g.text_fit(label, FontId::Bold, 17.0 * k, if primary { c.accent_text } else { c.text }, r.shrink_xy(10.0 * k, 0.0), 0.5);
+            self.hits.push((r, Hit::Footer(*which)));
+        }
+    }
+
+    /// A short list of values to pick from, over the page: A chooses, B cancels.
+    pub(super) fn pick_list(&mut self, g: &mut Gfx, screen: Rect, title: &str, options: &[String], cursor: usize) {
+        let (k, c) = (self.k, self.theme.colors.clone());
+        g.fill_rrect(screen, 0.0, c.overlay);
+        let row_h = 46.0 * k;
+        let visible = ((screen.h - 180.0 * k) / row_h).floor().max(3.0) as usize;
+        let shown = options.len().min(visible);
+        let first = cursor.saturating_sub(shown - 1).min(options.len() - shown);
+        let h = 70.0 * k + shown as f32 * row_h + 16.0 * k;
+        let area = Rect::new(screen.x, screen.y, screen.w, screen.h - FOOTER_H * k);
+        let panel = Rect::from_center(area.center(), (560.0 * k).min(screen.w - 40.0 * k), h);
+        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
+        for (n, i) in (first..first + shown).enumerate() {
+            let r = Rect::new(panel.x + 14.0 * k, panel.y + 66.0 * k + n as f32 * row_h, panel.w - 28.0 * k, row_h - 4.0 * k);
+            if i == cursor {
+                g.fill_rrect(r, self.theme.metrics.radius_row * k, c.accent);
+            }
+            g.text_fit(&options[i], FontId::Regular, 19.0 * k, if i == cursor { c.accent_text } else { c.text }, r.shrink_xy(18.0 * k, 0.0), 0.0);
+            self.hits.push((r, Hit::FeaturePick(i)));
+        }
+        self.footer(g, panel, &[("Cancel", Footer::Back)]);
+    }
+
     pub(super) fn modal_panel(&mut self, g: &mut Gfx, screen: Rect, w: f32, h: f32, title: &str, subtitle: &str) -> Rect {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, c.overlay);
-        let panel = Rect::from_center(screen.center(), w.min(screen.w - 40.0 * k), h.min(screen.h - 30.0 * k));
+        // Room under the panel for its buttons.
+        let room = FOOTER_H * k;
+        let area = Rect::new(screen.x, screen.y, screen.w, screen.h - room);
+        let panel = Rect::from_center(area.center(), w.min(screen.w - 40.0 * k), h.min(area.h - 30.0 * k));
         self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        let labels = std::mem::replace(&mut self.footer_labels, vec![("Back", Footer::Back)]);
+        self.footer(g, panel, &labels);
         g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
         if !subtitle.is_empty() {
             g.text_anchored(subtitle, FontId::Regular, 15.0 * k, c.text_dim, pt(panel.center().x, panel.y + 62.0 * k), 0.5, 0.5);

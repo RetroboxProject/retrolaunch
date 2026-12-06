@@ -21,11 +21,22 @@ Themes: see `docs/themes.md`. Bundled font: Noto Sans (SIL OFL), see `crates/app
 Run: `cargo run -- [--fullscreen] [roms_path]` (defaults to `/var/penguintb/juegos/roms`,
 configurable in `~/.config/retrolaunch/config.toml`).
 
+UI behaviour: only the d-pad/arrows (and the on-screen keyboard) repeat while held; A, Enter, Start
+and clicks act once per press. Every modal has buttons under it (Back/Cancel, Save/Accept) that work
+with the mouse too. In Gaming the dock is hidden and slides in with the Start menu; menus pop in from
+their centre, Dashboard ↔ systems slide and system list ↔ game list fade. Messages go through
+`retrolaunch_core::notify` (stacked notices with optional progress), ready for downloads or
+background-music announcements.
+
 Controls (gamepads follow `es_input.cfg`, so ES's `a` is the east button): d-pad/stick/arrows · A/Enter · B/Esc · X · Y · Start/F1 · Select/Tab · L1,R1/Q,E or PageUp,PageDown · L2,R2/Home,End · F11 fullscreen · wheel and click.
 
 UI tests without a gamepad (debug builds only): `RL_SCRIPT="PageDown,A,shot=/tmp/a.png,quit" cargo run`.
 
 ## Launching games and Retrobox
+
+`retrobox_integration` is only set in `config.toml` (there is no switch in the UI). While
+it is active the launcher opens as a borderless "windowed fullscreen" and ignores the
+window manager's close request (Alt+F4); SIGTERM still ends it.
 
 With `retrobox_integration = true` (Linux desktop, restart required) the launcher
 finds Retrobox (`$RETROBOX_ROOT`, `/opt/retrobox`, …), reads its layered
@@ -55,7 +66,7 @@ identical pads keep their relative order). Motion sensors (IMU) are ignored.
 
 ## System settings (network, Bluetooth, audio, display)
 
-Dock → Settings lists the pages whose service the platform provides (a missing tool hides its
+Main menu → Network / Bluetooth / Audio / Display list the pages whose service the platform provides (a missing tool hides its
 entry). The pages follow Batocera EmulationStation's layout and use the same tools Batocera and
 Retrobox use, behind traits in `core::services` so Android/Switch can plug in their own:
 
@@ -85,7 +96,7 @@ level; wired pads show none). Both refresh every 10 s on the service worker, nev
 
 ## Applications
 
-Dock → Applications (or Main menu) opens a card over the dashboard with every `.desktop` app found in
+Dock → Applications opens a card over the dashboard with every `.desktop` app found in
 the XDG data dirs (icon and name, as a grid or a list; X switches and the choice is saved as
 `apps_view`). Only PNG/JPEG icons are drawn for now (others get a coloured initial).
 
@@ -146,11 +157,12 @@ smooth = 1
 ## Features, shaders and decorations
 
 With the Retrobox integration on, `Select` on a game list opens
-**Features (this system)** / **Features (this game)** and the main menu has
-**Features (all systems)**. The pages are built from the `emulator_options`
-YAML files of Retrobox (the emulator and core in use pick the entries), with
-`< >` to change a value, `A` for the next one, `X` for the default and free text
-opening the on-screen keyboard. Values go to `game_settings.ini` (Retrobox's
+**Additional settings** (this system), the game menu has **Advanced game options**
+and the main menu has **Game settings** (all systems). The pages are built from the
+`emulator_options` YAML files of Retrobox (the emulator and core in use pick the
+entries). Yes/no options are switches (`A` or `< >` flips them); the others open a
+list of values on `A` (`< >` still steps through them); `X` goes back to the default
+and free text opens the on-screen keyboard. Values go to `game_settings.ini` (Retrobox's
 configgen will read them from there once adapted); `es_settings.cfg` is never written.
 
 Shader sets and decorations offer the sets found on disk. Where to look is set
@@ -226,6 +238,39 @@ brings its window to the front instead of starting a second copy.
 Games, applications and feature pages share one set of list and grid widgets
 (`ui/widgets.rs`): the game list/grid, the Applications card and the feature
 pages are all drawn from the same `Item` description, so new screens can reuse them.
+
+## Batch 2 additions
+
+- **Mouse and touch:** rows, tiles and buttons show hover and pressed feedback; menus and dialogs also work with the physical keyboard and the gamepad.
+- **Transitions:** the system list and a game list slide vertically (up when entering, down when returning); menus pop in from their centre.
+- **Game settings / Additional settings:** boolean options are switches, features are grouped into submenus (as in EmulationStation) and duplicated keys appear once.
+- **Start menu:** has no Back button (Start, B or a click outside close it); The menu has two sections: **Frontend** (Frontend settings, Scraping, Collections and game lists, Game settings) and **System** (keyboard layout with Retrobox, network, Bluetooth, audio, display, then shut down). *Frontend settings* holds the launcher's own options (theme, default view). The dock has Applications, Controllers and Power. A click outside any popup goes back one level (or closes a first-level menu); the date picker and value lists replace the page behind them. The dock is always visible; Down from the last entry (or Up from the first) moves the focus to the dock.
+- **Text fields:** the on-screen keyboard field grows downwards (up to 86% of the screen height); the physical keyboard types into it.
+- **Keyboard layout (Retrobox only):** Main menu → Keyboard layout calls `retrobox-system-settings keyboard`; the on-screen keyboard follows the chosen layout. It applies to the session after a restart.
+- **Scraping menu** (Main menu → Frontend → Scraping), laid out like EmulationStation's: tabs **SCRAPE** (source, games to scrape for, recently scraped filter, systems included, *Scrape now* = Start), **OPTIONS** (image/box/logo source, region, overwrite switches, what to scrape) and **ACCOUNTS** (ScreenScraper user/password, SteamGridDB key). L1/R1 or a click change the tab. The settings are the `[scraper]` section of `config.toml`. A bulk scrape runs in the background with a progress notice and writes `scrapedate` to each game.
+- **Settings pages:** an audio card toggles the mute of its device; the network page has one card per interface (a Wi-Fi card opens the network list); a Bluetooth device card connects/disconnects (pairing first when needed); the display page has *Cancel* / *Apply* buttons (applied with `wlr-randr` or `xrandr`).
+- **Retrobox ROM folders:** with Retrobox active each system's folder is resolved as Retrobox does: the YAML `path` (placeholders `{data}`, `{roms}`, `{screenshots}`, `{recordings}`, `{share}`, `{root}`), the stores' own folder for `steam`/`lutris`/`heroic` with `<system>_sync = on-base-dir`, else `<roms_dir>/<system>`; `roms_dir` and `data_dir` come from `retrobox.ini` (quotes, comments, `~` and `$VARS` are cleaned) with Retrobox's defaults.
+- **Performance:** `RL_PERF=1` prints the frames whose drawing takes 8 ms or more.
+- **Release date:** edited with a calendar (decade, year, month and day views).
+- **Scrap:** in the game menu, or with Select / the *Scrap* button in the metadata editor. Providers: ScreenScraper and SteamGridDB, following EmulationStation's `ScreenScraper.cpp`. Media is saved as `<system>/<images|videos|manuals>/<rom>-<suffix>.<ext>` and referenced in `gamelist.xml`.
+  - ScreenScraper needs the developer login at **compile time**:
+    `RETROLAUNCH_SCREENSCRAPER_DEV='devid=...&devpassword=...' RETROLAUNCH_SCREENSCRAPER_SOFTNAME=retrolaunch cargo build --release`. Without it only SteamGridDB can be used.
+  - `config.toml`:
+
+    ```toml
+    [scraper]
+    screenscraper_user = "..."      # optional
+    screenscraper_password = "..."  # optional
+    steamgriddb_key = "..."         # SteamGridDB API key
+    videos = true
+    manuals = false
+    maps = false
+    fanart = false
+    box_back = false
+    title_shot = false
+    overwrite = false
+    ```
+- Some icons (`crates/app/assets/icons/own-*.svg`) are drawn for this project; the others come from the Remix Icon set shipped with the Retrobox overlay.
 
 ## Development
 

@@ -63,7 +63,7 @@ pub struct Colors {
     /// Texto sobre iconos de color.
     pub tile_text: Color,
     /// System icon colors (one is picked per manufacturer).
-    pub tile_palette: Vec<Color>,
+    pub tile_palette: std::sync::Arc<[Color]>,
     /// Gamepad activity indicator while a button is held (default: `accent`).
     pub pad_active: Color,
     /// Gamepad activity indicator while HOTKEY is held (default: amber).
@@ -231,7 +231,7 @@ impl Theme {
             overlay: resolve(&raw.overlay.0)?,
             shadow: resolve(&raw.shadow.0)?,
             tile_text: resolve(&raw.tile_text.0)?,
-            tile_palette: raw.tile_palette.iter().map(|c| resolve(&c.0)).collect::<Result<_, _>>()?,
+            tile_palette: raw.tile_palette.iter().map(|c| resolve(&c.0)).collect::<Result<Vec<_>, _>>()?.into(),
             pad_active: match raw.extra.get("pad_active") {
                 Some(c) => resolve(&c.0)?,
                 None => resolve(&raw.accent.0)?,
@@ -242,7 +242,7 @@ impl Theme {
             },
         };
         if self.colors.tile_palette.is_empty() {
-            self.colors.tile_palette = vec![self.colors.accent];
+            self.colors.tile_palette = vec![self.colors.accent].into();
         }
         Ok(())
     }

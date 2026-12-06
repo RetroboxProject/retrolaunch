@@ -38,6 +38,8 @@ pub enum Input {
     PointerMove(Pt),
     /// Primary button released.
     PointerUp(Pt),
+    /// The mouse moved with no button held (`None`: it left the window).
+    Hover(Option<Pt>),
     /// Text typed on the physical keyboard (only while a text field is open).
     Text(String),
     /// Backspace pressed while a text field is open.
@@ -374,13 +376,16 @@ impl Pads {
                         Keycode::Down => out.push(Input::Button(Button::Down)),
                         Keycode::Left => out.push(Input::Button(Button::Left)),
                         Keycode::Right => out.push(Input::Button(Button::Right)),
-                        Keycode::Return | Keycode::KpEnter => out.push(Input::Button(Button::Start)),
-                        Keycode::Escape => out.push(Input::Button(Button::B)),
+                        Keycode::Return | Keycode::KpEnter if !*repeat => out.push(Input::Button(Button::Start)),
+                        Keycode::Escape if !*repeat => out.push(Input::Button(Button::B)),
                         Keycode::Backspace => out.push(Input::Backspace),
                         _ => {}
                     }
                 } else if let (false, Some(b)) = (self.capture, self.keymap.get(&id)) {
-                    out.push(Input::Button(*b));
+                    // Only directions repeat while held; A, Start… act once per press.
+                    if !*repeat || repeats(*b) {
+                        out.push(Input::Button(*b));
+                    }
                 }
             }
             Event::TextInput { text, .. } if self.text_mode => out.push(Input::Text(text.clone())),
@@ -402,7 +407,12 @@ impl Pads {
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => out.push(Input::Click(pt(*x as f32, *y as f32))),
             Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => out.push(Input::PointerUp(pt(*x as f32, *y as f32))),
-            Event::MouseMotion { mousestate, x, y, .. } if mousestate.left() => out.push(Input::PointerMove(pt(*x as f32, *y as f32))),
+            Event::MouseMotion { mousestate, x, y, .. } if mousestate.left() => {
+                out.push(Input::Hover(Some(pt(*x as f32, *y as f32))));
+                out.push(Input::PointerMove(pt(*x as f32, *y as f32)));
+            }
+            Event::MouseMotion { x, y, .. } => out.push(Input::Hover(Some(pt(*x as f32, *y as f32)))),
+            Event::Window { win_event: sdl2::event::WindowEvent::Leave, .. } => out.push(Input::Hover(None)),
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } => out.push(Input::Button(Button::B)),
             Event::JoyDeviceAdded { which, .. } => self.add(*which),
             Event::JoyDeviceRemoved { which, .. } => {

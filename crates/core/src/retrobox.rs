@@ -87,9 +87,20 @@ impl Ini {
         self.values.get(&(section.to_string(), key.to_string())).map(String::as_str).filter(|v| !v.is_empty())
     }
 
-    /// `[paths] roms_dir`, if set.
+    /// `[paths] roms_dir`, if set (quotes, comments, `~` and `$VARS` cleaned as Retrobox does).
     pub fn roms_dir(&self) -> Option<PathBuf> {
-        self.get("paths", "roms_dir").map(PathBuf::from)
+        self.path_value("roms_dir")
+    }
+
+    /// A `[paths]` entry, cleaned like Retrobox's `_clean_path_value`.
+    pub fn path_value(&self, key: &str) -> Option<PathBuf> {
+        let cleaned = clean_path_value(self.get("paths", key)?);
+        (!cleaned.is_empty()).then(|| PathBuf::from(cleaned))
+    }
+
+    /// `[core] <system>_sync` of the PC-games stores.
+    fn sync_mode(&self, system: &str) -> &str {
+        self.get("core", &format!("{system}_sync")).unwrap_or("none")
     }
 
     /// `[core] ignore_systems`, comma separated.
@@ -97,6 +108,105 @@ impl Ini {
         self.get("core", "ignore_systems")
             .map(|v| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect())
             .unwrap_or_default()
+    }
+}
+
+/// Quotes around the whole value and a trailing ` # comment` / ` ; comment` are dropped;
+/// `~` and `$VARS` are expanded.
+pub fn clean_path_value(raw: &str) -> String {
+    let mut value = raw.trim();
+    if let Some(q) = value.chars().next().filter(|c| *c == '\'' || *c == '"') {
+        if let Some(end) = value[1..].find(q) {
+            value = &value[1..=end];
+        }
+    } else if let Some(i) = value.find(" #").or_else(|| value.find(" ;")) {
+        value = value[..i].trim_end();
+    }
+    expand_vars(value)
+}
+
+fn expand_vars(text: &str) -> String {
+    let home = std::env::var("HOME").unwrap_or_default();
+    let mut s = match text.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+        _ => text.to_string(),
+    };
+    // $VAR and ${VAR}
+    let mut out = String::new();
+    while let Some(i) = s.find('$') {
+        out.push_str(&s[..i]);
+        let rest = &s[i + 1..];
+        let (name, tail) = if let Some(r) = rest.strip_prefix('{') {
+            r.split_once('}').unwrap_or((r, ""))
+        } else {
+            let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            (&rest[..end], &rest[end..])
+        };
+        match std::env::var(name) {
+            Ok(v) if !name.is_empty() => out.push_str(&v),
+            _ => {
+                out.push('$');
+                out.push_str(name);
+            }
+        }
+        s = tail.to_string();
+    }
+    out.push_str(&s);
+    out
+}
+
+/// The folders Retrobox names (`{data}`, `{roms}`…), as `retrobox.paths` resolves them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Folders {
+    pub data: PathBuf,
+    pub roms: PathBuf,
+    pub screenshots: PathBuf,
+    pub recordings: PathBuf,
+    pub share: PathBuf,
+    pub root: PathBuf,
+}
+
+impl Folders {
+    /// From `retrobox.ini` and the environment (`RETROBOX_DATADIR`, `XDG_DATA_HOME`…), with Retrobox's defaults.
+    pub fn resolve(ini: &Ini, root: &Path) -> Self {
+        let env = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let data = env("RETROBOX_DATADIR").map(PathBuf::from).or_else(|| ini.path_value("data_dir")).unwrap_or_else(|| {
+            let base = env("XDG_DATA_HOME").filter(|v| v.starts_with('/')).map_or_else(|| home.join(".local/share"), PathBuf::from);
+            base.join("retrobox")
+        });
+        // With a configured roms_dir that is not a folder Retrobox falls back to its own.
+        let roms = ini.roms_dir().filter(|p| p.is_dir()).unwrap_or_else(|| data.join("roms"));
+        Self {
+            screenshots: env("SCREENSHOTS_DIR").map(PathBuf::from).unwrap_or_else(|| data.join("screenshots")),
+            recordings: env("RECORDINGS_DIR").map(PathBuf::from).unwrap_or_else(|| data.join("recordings")),
+            share: root.join("share"),
+            root: root.to_path_buf(),
+            roms,
+            data,
+        }
+    }
+
+    /// Expands the placeholders of a system's `path`; what stays relative is taken from the data folder.
+    pub fn expand(&self, text: &str) -> Option<PathBuf> {
+        let mut out = text.to_string();
+        for (name, dir) in [("data", &self.data), ("roms", &self.roms), ("screenshots", &self.screenshots), ("recordings", &self.recordings), ("share", &self.share), ("root", &self.root)] {
+            out = out.replace(&format!("{{{name}}}"), &dir.to_string_lossy());
+        }
+        if out.contains('{') && out.contains('}') {
+            return None;
+        }
+        let path = PathBuf::from(expand_vars(&out));
+        Some(if path.is_absolute() { path } else { self.data.join(path) })
+    }
+
+    /// The folder Retrobox's EmulationStation reads the games of `system` from: the stores' own
+    /// folder when synced on the base directory, the YAML `path` if it has one, else `<roms>/<system>`.
+    pub fn system_dir(&self, ini: &Ini, system: &SystemInfo) -> PathBuf {
+        if matches!(system.name.as_str(), "steam" | "lutris" | "heroic") {
+            return if ini.sync_mode(&system.name).eq_ignore_ascii_case("on-base-dir") { self.data.join("roms").join(&system.name) } else { self.roms.join(&system.name) };
+        }
+        system.path.as_deref().and_then(|p| self.expand(p)).unwrap_or_else(|| self.roms.join(&system.name))
     }
 }
 
@@ -159,6 +269,8 @@ pub fn parse_systems_yaml(text: &str) -> Result<Vec<SystemInfo>, serde_yaml_ng::
             extensions,
             emulators,
             group: scalar_string(get("group")).filter(|g| !g.is_empty()),
+            path: scalar_string(get("path")).filter(|p| !p.is_empty()),
+            platform: get("platform").and_then(Value::as_sequence).map(|s| s.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
         });
     }
     Ok(out)
@@ -229,6 +341,33 @@ mod tests {
         assert_eq!(ini.roms_dir(), Some(PathBuf::from("/b")));
         assert_eq!(ini.ignored_systems(), ["gba", "psp"]);
         assert!(Ini::default().roms_dir().is_none());
+    }
+
+    #[test]
+    fn path_values_are_cleaned() {
+        assert_eq!(clean_path_value("\"/x y\"  # c"), "/x y");
+        assert_eq!(clean_path_value("/x  # my roms"), "/x");
+        assert_eq!(clean_path_value("/x#nocomment"), "/x#nocomment");
+        std::env::set_var("RL_TEST_DIR", "/mnt/games");
+        assert_eq!(clean_path_value("$RL_TEST_DIR/roms"), "/mnt/games/roms");
+        assert_eq!(clean_path_value("${RL_TEST_DIR}/roms"), "/mnt/games/roms");
+    }
+
+    #[test]
+    fn each_system_folder_follows_retrobox() {
+        let ini = {
+            let mut i = Ini::default();
+            i.merge_text("[core]\nsteam_sync = on-base-dir\n");
+            i
+        };
+        let f = Folders { data: "/d".into(), roms: "/r".into(), screenshots: "/d/screenshots".into(), recordings: "/d/recordings".into(), share: "/opt/share".into(), root: "/opt".into() };
+        let sys = |name: &str, path: Option<&str>| SystemInfo { name: name.into(), fullname: name.into(), manufacturer: String::new(), release_year: 0, hw: HardwareType::Console, extensions: vec![], emulators: vec![], group: None, path: path.map(str::to_string), platform: vec![] };
+        assert_eq!(f.system_dir(&ini, &sys("snes", None)), PathBuf::from("/r/snes"));
+        assert_eq!(f.system_dir(&ini, &sys("pc", Some("{data}/pc-games"))), PathBuf::from("/d/pc-games"));
+        assert_eq!(f.system_dir(&ini, &sys("x", Some("rel/x"))), PathBuf::from("/d/rel/x"));
+        assert_eq!(f.system_dir(&ini, &sys("steam", None)), PathBuf::from("/d/roms/steam"));
+        assert_eq!(f.system_dir(&ini, &sys("lutris", None)), PathBuf::from("/r/lutris"));
+        assert_eq!(f.system_dir(&ini, &sys("bad", Some("{nope}/x"))), PathBuf::from("/r/bad"));
     }
 
     #[test]

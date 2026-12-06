@@ -9,7 +9,7 @@ use retrolaunch_theme::Color;
 
 /// An app as the shared list/grid widgets show it.
 fn app_item(app: &AppEntry) -> Item<'_> {
-    Item { label: &app.name, image: app.icon_path.as_deref(), starred: false, value: None }
+    Item { label: &app.name, image: app.icon_path.as_deref(), starred: false, value: None, toggle: None, chevron: false }
 }
 
 impl Ui {

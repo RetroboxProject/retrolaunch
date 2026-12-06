@@ -93,11 +93,11 @@ pub fn editor(game: &Game) -> FeaturesView {
             };
             let nullable = !matches!(kind, Kind::Bool);
             let value = current(game, tag).or_else(|| (!nullable).then(|| "false".to_string()));
-            FeatureRow { feature, choices: choices(*kind), value, empty: "—", nullable }
+            FeatureRow { feature, choices: choices(*kind), value, empty: "—", nullable, submenu: None, date: matches!(kind, Kind::Date) }
         })
         .collect();
     let original = rows.iter().map(|r| r.value.clone()).collect();
-    let mut view = FeaturesView { title: game.name.to_uppercase(), scope: Scope::Global, rows, cursor: 0, edit: None, meta: None };
+    let mut view = FeaturesView { title: game.name.to_uppercase(), scope: Scope::Global, rows, cursor: 0, edit: None, meta: None, picker: None, calendar: None, sub: None, parent_cursor: 0 };
     view.meta = Some(MetaTarget { rom: game.path.clone(), original });
     view
 }
@@ -182,6 +182,7 @@ mod tests {
         v.handle(Button::Right); // Yes
         assert_eq!(v.changes(), vec![("favorite".to_string(), Some("true".to_string()))]);
         assert_eq!(v.handle(Button::Start), Outcome::Save);
+        assert_eq!(v.handle(Button::Select), Outcome::Scrape);
         v.handle(Button::Right); // No again
         assert!(v.changes().is_empty(), "back to the original value");
     }

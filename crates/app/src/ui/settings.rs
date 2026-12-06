@@ -6,7 +6,7 @@ use super::card::{icon_for, CardSpec, Top, CARD_H};
 use super::Ui;
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
-use retrolaunch_core::nav::Hit;
+use retrolaunch_core::nav::{Footer, Hit};
 use retrolaunch_core::settings::{text, Body, CardPage, ControlKind, Dialog, Row, RowKind, Screen};
 use retrolaunch_core::vkeyboard::{Key, Keyboard, Layer};
 use retrolaunch_theme::Color;
@@ -29,7 +29,8 @@ impl Ui {
         let w = (680.0 * k).min(screen.w - 40.0 * k);
         let head = 66.0 * k;
         let foot = 52.0 * k;
-        let panel = Rect::from_center(screen.center(), w, head + row_h * shown as f32 + foot);
+        let area = Rect::new(screen.x, screen.y, screen.w, screen.h - super::card::FOOTER_H * k);
+        let panel = Rect::from_center(area.center(), w, head + row_h * shown as f32 + foot);
         self.card(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
         g.text_anchored(s.title(), FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
         if let Some(b) = s.busy() {
@@ -52,6 +53,14 @@ impl Ui {
             g.fill_rrect(Rect::new(track.x, track.y + track.h * first as f32 / rows.len() as f32, track.w, h), 1.5 * k, c.text_dim.with_alpha_mul(0.5));
         }
 
+        // Modal buttons: Cancel/Back, and Apply on the display page.
+        if s.dialog.is_none() {
+            if s.page() == Some(retrolaunch_core::settings::Page::Display) {
+                self.footer(g, panel, &[("Cancel", Footer::Back), (text::APPLY, Footer::Accept)]);
+            } else {
+                self.footer(g, panel, &[("Back", Footer::Back)]);
+            }
+        }
         self.settings_dialogs(g, screen, s);
     }
 
@@ -235,21 +244,32 @@ impl Ui {
         let key_h = 46.0 * k;
         let gap = 6.0 * k;
         let w = (760.0 * k).min(screen.w - 30.0 * k);
-        let h = 150.0 * k + rows.len() as f32 * (key_h + gap) + 30.0 * k;
+        // The text field grows downwards with what is typed, up to 86% of the screen's height.
+        let shown = kb.shown();
+        let (px, lh) = (22.0 * k, g.line_height(FontId::Regular, 22.0 * k));
+        let lines = wrap_lines(g, &shown, px, w - 48.0 * k - 32.0 * k);
+        let rest = 102.0 * k + rows.len() as f32 * (key_h + gap) + 30.0 * k;
+        let max_total = (screen.h * 0.86).min(screen.h - 20.0 * k);
+        let field_h = (lines.len() as f32 * lh + 20.0 * k).max(48.0 * k).min((max_total - rest).max(48.0 * k));
+        let h = rest + field_h;
         let panel = Rect::from_center(screen.center(), w, h.min(screen.h - 20.0 * k));
         self.card(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
         g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 32.0 * k), 0.5, 0.5);
-        let field = Rect::new(panel.x + 24.0 * k, panel.y + 54.0 * k, panel.w - 48.0 * k, 48.0 * k);
+        let field = Rect::new(panel.x + 24.0 * k, panel.y + 54.0 * k, panel.w - 48.0 * k, field_h);
         g.fill_rrect(field, 12.0 * k, c.text_dim.with_alpha_mul(0.14));
-        let shown = kb.shown();
-        let tw = g.text_width(&shown, FontId::Regular, 22.0 * k);
-        let max = field.w - 32.0 * k;
+        let visible = (((field_h - 20.0 * k) / lh).floor() as usize).max(1);
+        let first = lines.len().saturating_sub(visible);
         let text_x = field.x + 16.0 * k;
-        let shown_fit = if tw > max { g.ellipsize(&shown, FontId::Regular, 22.0 * k, max) } else { shown.clone() };
-        g.text_anchored(&shown_fit, FontId::Regular, 22.0 * k, c.text, pt(text_x, field.center().y), 0.0, 0.5);
-        let caret_x = text_x + g.text_width(&shown_fit, FontId::Regular, 22.0 * k) + 2.0 * k;
+        let mut y = field.y + 10.0 * k;
+        for line in &lines[first..] {
+            g.text(line, FontId::Regular, px, c.text, text_x, y);
+            y += lh;
+        }
+        let last = lines.last().map_or("", String::as_str);
+        let caret_x = text_x + g.text_width(last, FontId::Regular, px) + 2.0 * k;
+        let caret_y = y - lh;
         if ((self.time * 2.0) as u32).is_multiple_of(2) {
-            g.line(pt(caret_x, field.y + 10.0 * k), pt(caret_x, field.bottom() - 10.0 * k), 2.0 * k, c.accent);
+            g.line(pt(caret_x, caret_y + 2.0 * k), pt(caret_x, caret_y + lh - 2.0 * k), 2.0 * k, c.accent);
         }
         let grid = Rect::new(panel.x + 24.0 * k, field.bottom() + 18.0 * k, panel.w - 48.0 * k, rows.len() as f32 * (key_h + gap));
         for (r, keys) in rows.iter().enumerate() {
@@ -279,6 +299,35 @@ impl Ui {
             }
         }
     }
+}
+
+/// Breaks `text` into lines no wider than `max_w`, at spaces when it can and anywhere otherwise.
+fn wrap_lines(g: &mut Gfx, text: &str, px: f32, max_w: f32) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for ch in text.chars() {
+        let mut next = line.clone();
+        next.push(ch);
+        if g.text_width(&next, FontId::Regular, px) <= max_w || line.is_empty() {
+            line = next;
+            continue;
+        }
+        // Move the unfinished word down with the character that did not fit.
+        match line.rfind(' ') {
+            Some(at) if ch != ' ' => {
+                let tail = line.split_off(at + 1);
+                lines.push(line);
+                line = tail;
+                line.push(ch);
+            }
+            _ => {
+                lines.push(std::mem::take(&mut line));
+                line.push(ch);
+            }
+        }
+    }
+    lines.push(line);
+    lines
 }
 
 /// Same color without transparency, so what is behind a dialog never bleeds through.

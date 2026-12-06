@@ -200,6 +200,10 @@ pub struct SystemInfo {
     pub emulators: Vec<EmulatorInfo>,
     /// Group the system belongs to (Retrobox YAML `group`).
     pub group: Option<String>,
+    /// Folder given by the Retrobox YAML `path` (placeholders unexpanded).
+    pub path: Option<String>,
+    /// Platform names of the system (Retrobox YAML `platform`), as the scrapers know them.
+    pub platform: Vec<String>,
 }
 
 impl SystemInfo {
@@ -222,6 +226,8 @@ impl From<&SystemDef> for SystemInfo {
             extensions: d.extensions.iter().map(|e| (*e).into()).collect(),
             emulators: Vec::new(),
             group: None,
+            path: None,
+            platform: Vec::new(),
         }
     }
 }
@@ -248,6 +254,11 @@ impl SystemCatalog {
 
     pub fn get(&self, name: &str) -> Option<std::sync::Arc<SystemInfo>> {
         self.map.get(name).cloned()
+    }
+
+    /// Every system of the catalog.
+    pub fn systems(&self) -> impl Iterator<Item = &std::sync::Arc<SystemInfo>> {
+        self.map.values()
     }
 
     pub fn len(&self) -> usize {

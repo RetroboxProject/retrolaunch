@@ -20,6 +20,10 @@ pub struct Item<'a> {
     pub starred: bool,
     /// Current value shown at the right of a list row (settings-style).
     pub value: Option<&'a str>,
+    /// A yes/no row, drawn as a switch.
+    pub toggle: Option<bool>,
+    /// The row opens a page: a chevron stands in for the value.
+    pub chevron: bool,
 }
 
 /// Where the items come from: `len` of them, fetched by index so callers do not
@@ -78,10 +82,22 @@ impl Ui {
                 self.item_icon(g, Rect::from_center(pt(rect.x + 30.0 * k, rect.center().y), 30.0 * k, 30.0 * k), &item, 6);
             }
             let mut right_pad = if item.starred { 44.0 * k } else { 18.0 * k };
+            // Right to left: the switch or chevron first, then the value text before it.
+            let mut edge = rect.right() - 18.0 * k;
+            if let Some(on) = item.toggle {
+                self.switch(g, Rect::from_center(pt(edge - 23.0 * k, rect.center().y), 46.0 * k, 24.0 * k), on, sel);
+                edge -= 60.0 * k;
+                right_pad += 60.0 * k;
+            }
+            if item.chevron {
+                let dim = if sel { c.accent_text } else { c.text_dim };
+                g.icon(Icon::ChevronRight, Rect::from_center(pt(edge - 8.0 * k, rect.center().y), 18.0 * k, 18.0 * k), dim);
+                right_pad += 30.0 * k;
+            }
             if let Some(val) = item.value {
                 let vw = g.text_width(val, FontId::Bold, 17.0 * k).min(rect.w * 0.4);
                 let dim = if sel { c.accent_text } else { c.text_dim };
-                g.text_fit(val, FontId::Bold, 17.0 * k, dim, Rect::new(rect.right() - 18.0 * k - vw, rect.y, vw, rect.h), 1.0);
+                g.text_fit(val, FontId::Bold, 17.0 * k, dim, Rect::new(edge - vw, rect.y, vw, rect.h), 1.0);
                 right_pad += vw + 16.0 * k;
             }
             g.text_fit(item.label, FontId::Regular, 19.0 * k, fg, Rect::new(rect.x + left, rect.y, rect.w - left - right_pad, rect.h), 0.0);

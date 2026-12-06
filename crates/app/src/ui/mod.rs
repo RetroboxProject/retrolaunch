@@ -2,6 +2,7 @@
 //! `core::nav::Model` and register click areas; they do not decide navigation.
 
 mod apps;
+mod calendar;
 mod card;
 mod chrome;
 mod features;
@@ -9,6 +10,7 @@ mod gamemenu;
 mod games;
 mod dialog;
 mod menu;
+mod notices;
 pub mod overlay;
 pub mod players;
 mod settings;
@@ -16,9 +18,9 @@ mod systems;
 mod widgets;
 
 use crate::geom::{pt, Rect};
-use crate::gfx::{FontId, Gfx};
+use crate::gfx::{FontId, Fx, Gfx};
 use retrolaunch_core::dashboard::{self, TileKind};
-use retrolaunch_core::nav::{Focus, Hit, Model, Tab, ThemeEntry};
+use retrolaunch_core::nav::{Focus, Footer, Hit, MenuKind, Model, Tab, ThemeEntry};
 use retrolaunch_core::{Config, PowerAction, System};
 use retrolaunch_theme::{Color, Theme};
 
@@ -39,7 +41,7 @@ pub struct View<'a> {
     /// Game being started: a popup shows until the window loses focus.
     pub launching: Option<&'a str>,
     pub error: Option<&'a str>,
-    pub toast: Option<&'a str>,
+    pub notices: &'a [retrolaunch_core::notify::Notice],
     /// Per pad in player order: `(anything held, HOTKEY held)`.
     pub pad_activity: &'a [(bool, bool)],
     /// Per pad in player order: battery level.
@@ -50,11 +52,17 @@ pub struct View<'a> {
     pub battery: Option<retrolaunch_core::status::Battery>,
     /// Players card being dragged: `(index, pointer position in pixels)`.
     pub drag: Option<(usize, crate::geom::Pt)>,
+    /// Mouse position and whether its button is down.
+    pub hover: Option<(crate::geom::Pt, bool)>,
 }
 
 pub struct Ui {
     pub theme: Theme,
     pub hits: Vec<(Rect, Hit)>,
+    /// Index in `hits` where the open modal's own targets start: what lies under a modal can't be hit.
+    modal_from: Option<usize>,
+    /// Whether a click outside the open modal closes it (menus, game menu, features, applications, players).
+    backdrop_closes: bool,
     /// Design scale: window height / 720.
     pub k: f32,
     carousel: f32,
@@ -71,6 +79,22 @@ pub struct Ui {
     apps_list_scroll: f32,
     apps_grid_scroll: f32,
     features_scroll: f32,
+    /// 0..=1 progress of the menus' pop-in, restarted whenever the first menu opens.
+    menu_t: f32,
+    /// 0..=1 visibility of the dock (it slides in and out).
+    dock_t: f32,
+    /// Tab on screen, the one slid away from during a tab change and that change's progress.
+    shown_tab: Tab,
+    tab_from: Option<Tab>,
+    tab_t: f32,
+    /// Whether a gamelist was showing, and the fade-in progress after it changed.
+    shown_games: bool,
+    fade_t: f32,
+    /// The gamelist seen last frame, kept to animate it away when it closes.
+    last_games: Option<retrolaunch_core::nav::GamesView>,
+    leaving: Option<retrolaunch_core::nav::GamesView>,
+    /// Buttons the next modal panel draws under itself (default: Back).
+    footer_labels: Vec<(&'static str, Footer)>,
 }
 
 pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
@@ -83,7 +107,7 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0 }
+        Self { theme, hits: vec![], modal_from: None, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, dock_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -108,9 +132,48 @@ impl Ui {
         // The same large dock sits low on every screen, just above the help
         // strip (the focused item's name appears above it).
         let avail_top = top.bottom() + 14.0 * k;
-        let dock_center = pt(screen.center().x, help_bar.y - 4.0 * k - 34.0 * k);
+        let dock_center = pt(screen.center().x, help_bar.y - 4.0 * k - 28.0 * k);
         let dock_area = Rect::from_center(dock_center, 10.0, 10.0);
-        let content = Rect::new(m, avail_top, screen.w - 2.0 * m, dock_center.y - 34.0 * k - 34.0 * k - avail_top);
+        // The dashboard keeps room for the dock; Gaming uses the whole height (the dock only
+        // appears over it with the Start menu).
+        let content_bottom = if model.tab == Tab::Dashboard { dock_center.y - 28.0 * k - 30.0 * k } else { help_bar.y - 10.0 * k };
+        let content = Rect::new(m, avail_top, screen.w - 2.0 * m, content_bottom - avail_top);
+
+        // Animation clocks.
+        if model.tab != self.shown_tab {
+            self.tab_from = Some(self.shown_tab);
+            self.tab_t = 0.0;
+            self.shown_tab = model.tab;
+        }
+        if self.tab_from.is_some() {
+            self.tab_t += dt / 0.28;
+            if self.tab_t >= 1.0 {
+                self.tab_from = None;
+            }
+        }
+        if model.games.is_some() != self.shown_games {
+            self.shown_games = model.games.is_some();
+            self.fade_t = if self.tab_from.is_some() { 1.0 } else { 0.0 };
+            self.leaving = if model.games.is_none() { self.last_games.take() } else { None };
+        }
+        self.fade_t = (self.fade_t + dt / 0.3).min(1.0);
+        if self.fade_t >= 1.0 {
+            self.leaving = None;
+        }
+        // The list view is copied only when it changed (the copy holds every game of the list).
+        let changed = match (&model.games, &self.last_games) {
+            (Some(a), Some(b)) => (a.system, a.cursor, a.order.len(), a.descending, a.favorites_first) != (b.system, b.cursor, b.order.len(), b.descending, b.favorites_first),
+            (None, None) => false,
+            _ => true,
+        };
+        if changed {
+            self.last_games = model.games.clone();
+        }
+        let menu_open = !model.menus.is_empty() && model.settings.is_none();
+        self.menu_t = if menu_open { (self.menu_t + dt / 0.18).min(1.0) } else { 0.0 };
+        let dock_wanted = model.tab == Tab::Dashboard || model.menus.first().is_some_and(|m| m.kind == MenuKind::Main);
+        let step = dt / 0.2;
+        self.dock_t = if dock_wanted { (self.dock_t + step).min(1.0) } else { (self.dock_t - step).max(0.0) };
 
         if v.loading {
             g.text_anchored("Scanning ROMs…", FontId::Bold, 28.0 * k, self.theme.colors.on_bg, content.center(), 0.5, 0.5);
@@ -119,17 +182,68 @@ impl Ui {
             g.text_anchored(e, FontId::Regular, 16.0 * k, self.theme.colors.on_bg_dim, pt(content.center().x, content.center().y + 16.0 * k), 0.5, 0.5);
         } else {
             g.clip(Some(content.expand(8.0 * k)));
-            match (model.tab, model.games.is_some()) {
-                (Tab::Dashboard, _) => self.dashboard(g, content, model, v, dt),
-                (Tab::Gaming, false) => self.systems_view(g, content, model, v, dt),
-                (Tab::Gaming, true) => self.games_view(g, content, model, v, dt),
+            if let Some(from) = self.tab_from {
+                // Dashboard ↔ systems: the old page slides out as the new one slides in.
+                let e = ease_out(self.tab_t);
+                let (dir, dist) = (if model.tab == Tab::Gaming { 1.0 } else { -1.0 }, content.w * 0.5);
+                let seen = self.hits.len();
+                g.fx = Fx { dx: -dir * e * dist, alpha: 1.0 - e, ..Fx::NONE };
+                self.tab_content(g, from, content, model, v, dt);
+                self.hits.truncate(seen);
+                g.fx = Fx { dx: dir * (1.0 - e) * dist, alpha: e, ..Fx::NONE };
+                self.tab_content(g, model.tab, content, model, v, dt);
+            } else {
+                // Systems ↔ gamelist: everything slides down when a list opens and up when it closes.
+                if model.tab == Tab::Gaming && self.fade_t < 1.0 {
+                    let e = ease_out(self.fade_t);
+                    let entering = model.games.is_some();
+                    let (dir, dist) = (if entering { -1.0 } else { 1.0 }, content.h * 0.6);
+                    let seen = self.hits.len();
+                    g.fx = Fx { dy: dir * e * dist, alpha: 1.0 - e, ..Fx::NONE };
+                    if entering {
+                        self.systems_view(g, content, model, v, dt);
+                    } else if let Some(old) = self.leaving.take() {
+                        let saved = model.games.replace(old);
+                        self.games_view(g, content, model, v, dt);
+                        self.leaving = std::mem::replace(&mut model.games, saved);
+                    }
+                    self.hits.truncate(seen);
+                    g.fx = Fx { dy: -dir * (1.0 - e) * dist, alpha: e, ..Fx::NONE };
+                } else {
+                    g.fx = Fx::NONE;
+                }
+                self.tab_content(g, model.tab, content, model, v, dt);
             }
+            g.fx = Fx::NONE;
             g.clip(None);
         }
         self.top_bar(g, top, model, v, dt);
-        self.dock(g, dock_area, model);
+        // With the Start menu open the dock is drawn above its dimming, on any tab, so it can be focused.
+        let dock_over_menu = model.tab == Tab::Gaming || model.menus.first().is_some_and(|m| m.kind == MenuKind::Main);
+        if !dock_over_menu {
+            self.dock_animated(g, dock_area, model, k);
+        }
+        let modal = !model.menus.is_empty()
+            || model.players.is_some()
+            || model.features.is_some()
+            || model.apps.is_some()
+            || model.game_menu.is_some()
+            || model.prompt.is_some()
+            || model.msgbox.is_some()
+            || model.settings.is_some()
+            || model.game_ask.is_some();
+        self.modal_from = modal.then_some(self.hits.len());
+        self.backdrop_closes = modal
+            && model.msgbox.is_none()
+            && model.prompt.is_none()
+            && model.game_ask.is_none()
+            && model.settings.is_none()
+            && model.features.as_ref().is_none_or(|f| f.edit.is_none());
         if !model.menus.is_empty() && model.settings.is_none() {
             self.menu(g, screen, model, v);
+        }
+        if dock_over_menu {
+            self.dock_animated(g, dock_area, model, k);
         }
         if model.players.is_some() {
             self.players(g, screen, model, v);
@@ -162,17 +276,60 @@ impl Ui {
         if let Some(o) = v.overlay {
             self.overlay(g, screen, o);
         }
-        if let Some(t) = v.toast {
-            let tw = g.text_width(t, FontId::Regular, 17.0 * k).min(screen.w * 0.8);
-            let r = Rect::from_center(pt(screen.center().x, help_bar.y - 34.0 * k), tw + 44.0 * k, 40.0 * k);
-            g.fill_rrect(r, 20.0 * k, Color::rgba(20, 24, 28, 235));
-            g.text_fit(t, FontId::Regular, 17.0 * k, Color::rgb(255, 255, 255), r.shrink_xy(22.0 * k, 0.0), 0.5);
+        self.pointer_feedback(g, v.hover);
+        self.notices(g, screen, help_bar, v.notices);
+    }
+
+    /// The target under `p` (the open modal's, when there is one).
+    pub fn hit_at(&self, p: crate::geom::Pt) -> Option<Hit> {
+        match self.hit_rect_at(p) {
+            Some((_, h)) => Some(h),
+            None => self.backdrop_closes.then_some(Hit::Dismiss),
         }
+    }
+
+    fn hit_rect_at(&self, p: crate::geom::Pt) -> Option<(Rect, Hit)> {
+        let from = self.modal_from.unwrap_or(0).min(self.hits.len());
+        self.hits[from..].iter().rev().find(|(r, _)| r.contains(p)).copied()
+    }
+
+    /// A soft highlight over whatever the mouse is on, stronger while the button is down.
+    fn pointer_feedback(&mut self, g: &mut Gfx, hover: Option<(crate::geom::Pt, bool)>) {
+        let Some((p, down)) = hover else { return };
+        let Some((r, _)) = self.hit_rect_at(p) else { return };
+        // Single keys of the on-screen keyboard and the like are small; huge areas are not targets worth lighting.
+        let (w, h) = g.size();
+        if r.w * r.h > 0.35 * (w * h) as f32 {
+            return;
+        }
+        let radius = self.theme.metrics.radius_row * self.k;
+        let accent = self.theme.colors.accent;
+        g.fill_rrect(r, radius, accent.with_alpha_mul(if down { 0.45 } else { 0.22 }));
+    }
+
+    /// The page of `tab` in the content area.
+    fn tab_content(&mut self, g: &mut Gfx, tab: Tab, content: Rect, model: &mut Model, v: &View, dt: f32) {
+        match (tab, model.games.is_some()) {
+            (Tab::Dashboard, _) => self.dashboard(g, content, model, dt),
+            (Tab::Gaming, false) => self.systems_view(g, content, model, v, dt),
+            (Tab::Gaming, true) => self.games_view(g, content, model, v, dt),
+        }
+    }
+
+    /// The dock, sliding up from below the screen edge as it appears.
+    fn dock_animated(&mut self, g: &mut Gfx, area: Rect, model: &Model, k: f32) {
+        if self.dock_t <= 0.01 {
+            return;
+        }
+        let e = ease_out(self.dock_t);
+        g.fx = Fx { alpha: e, dy: (1.0 - e) * 60.0 * k, ..Fx::NONE };
+        self.dock(g, area, model);
+        g.fx = Fx::NONE;
     }
 
     // ------------------------------------------------------------ dashboard
 
-    fn dashboard(&mut self, g: &mut Gfx, r: Rect, model: &Model, v: &View, dt: f32) {
+    fn dashboard(&mut self, g: &mut Gfx, r: Rect, model: &Model, dt: f32) {
         use dashboard::TileSize;
         let k = self.k;
         let sizes: Vec<TileSize> = model.tiles.iter().map(|t| t.size()).collect();
@@ -193,8 +350,6 @@ impl Ui {
             }
             lerp_to(&mut self.tile_scroll, target.min(0.0), dt);
         }
-        let library = || v.systems.iter().filter(|s| !retrolaunch_core::collections::is_derived(s));
-        let total: usize = library().map(|s| s.games.len()).sum();
         let pal = self.theme.colors.tile_palette.clone();
         for (i, (kind, c)) in model.tiles.iter().zip(&cells).enumerate() {
             let rect = pos(c).translate(self.tile_scroll, 0.0);
@@ -205,7 +360,6 @@ impl Ui {
             let (color, title) = match kind {
                 TileKind::DigitalClock => (pal[4 % pal.len()], "Clock"),
                 TileKind::AnalogClock => (pal[5 % pal.len()], "Analog clock"),
-                TileKind::Library => (pal[3 % pal.len()], "Library"),
             };
             let rect = if focused { rect.scale_about_center(1.03) } else { rect };
             let radius = self.theme.metrics.radius_tile * k;
@@ -220,10 +374,6 @@ impl Ui {
                     g.text_anchored(&english_date(&now), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
                 }
                 TileKind::AnalogClock => self.analog_clock(g, Rect::new(inner.x, inner.y + 20.0 * k, inner.w, inner.h - 20.0 * k), now, tc),
-                TileKind::Library => {
-                    g.text_anchored(&format!("{total} games"), FontId::Bold, 36.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
-                    g.text_anchored(&format!("in {} systems", library().count()), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
-                }
             }
             if focused {
                 g.stroke_rrect(rect.expand(3.0 * k), radius + 3.0 * k, 4.0 * k, self.theme.colors.accent);
@@ -257,3 +407,8 @@ fn english_date(now: &chrono::DateTime<chrono::Local>) -> String {
     now.format("%A, %B %-d").to_string()
 }
 
+
+/// Decelerating curve for the transitions.
+fn ease_out(t: f32) -> f32 {
+    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
+}

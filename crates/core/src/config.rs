@@ -101,6 +101,11 @@ pub struct Config {
     pub launch_command: Option<String>,
     /// Player order of the gamepads (stable keys, see `players`).
     pub player_order: Vec<String>,
+    /// Scraper accounts and which media to fetch (`[scraper]`).
+    pub scraper: crate::scrape::ScraperConfig,
+    /// Folders of systems that do not live under `roms_dir` (Retrobox's `path`): not stored.
+    #[serde(skip)]
+    pub system_dirs: Vec<PathBuf>,
 }
 
 impl Default for Config {
@@ -116,6 +121,8 @@ impl Default for Config {
             wallpaper: None,
             launch_command: None,
             player_order: Vec::new(),
+            scraper: crate::scrape::ScraperConfig::default(),
+            system_dirs: Vec::new(),
         }
     }
 }
