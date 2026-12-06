@@ -82,20 +82,12 @@ impl Ui {
         let bar_h = 46.0 * k;
         let top = Rect::new(m, m * 0.7, screen.w - 2.0 * m, bar_h);
         let help_bar = Rect::new(m, screen.h - m * 0.5 - 24.0 * k, screen.w - 2.0 * m, 24.0 * k);
-        // Dashboard: tiles on top, a large central dock below. Elsewhere: compact dock.
-        let big = model.tab == Tab::Dashboard;
+        // The same large dock sits low on every screen, just above the help
+        // strip (the focused item's name appears above it).
         let avail_top = top.bottom() + 14.0 * k;
-        let avail = help_bar.y - 10.0 * k - avail_top;
-        let (content, dock_area) = if big {
-            let tiles_h = (avail * 0.5).max(160.0 * k);
-            let content = Rect::new(m, avail_top, screen.w - 2.0 * m, tiles_h);
-            let dock_y = content.bottom() + (avail - tiles_h) * 0.5;
-            (content, Rect::from_center(pt(screen.center().x, dock_y), 10.0, 10.0))
-        } else {
-            let dock_h = 52.0 * k;
-            let dock_area = Rect::from_center(pt(screen.center().x, help_bar.y - 6.0 * k - dock_h / 2.0), 10.0, dock_h);
-            (Rect::new(m, avail_top, screen.w - 2.0 * m, dock_area.y - 12.0 * k - avail_top), dock_area)
-        };
+        let dock_center = pt(screen.center().x, help_bar.y - 4.0 * k - 34.0 * k);
+        let dock_area = Rect::from_center(dock_center, 10.0, 10.0);
+        let content = Rect::new(m, avail_top, screen.w - 2.0 * m, dock_center.y - 34.0 * k - 34.0 * k - avail_top);
 
         if v.loading {
             g.text_anchored("Scanning ROMs…", FontId::Bold, 28.0 * k, self.theme.colors.on_bg, content.center(), 0.5, 0.5);
@@ -112,7 +104,7 @@ impl Ui {
             g.clip(None);
         }
         self.top_bar(g, top, model, v, dt);
-        self.dock(g, dock_area, model, big);
+        self.dock(g, dock_area, model);
         self.help_bar(g, help_bar, model, v);
         if !model.menus.is_empty() {
             self.menu(g, screen, model, v);

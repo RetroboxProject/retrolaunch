@@ -57,10 +57,9 @@ impl Ui {
         g.text_anchored(&now, FontId::Bold, 18.0 * k, c.text, pt(x, pill.center().y), 0.0, 0.5);
     }
 
-    /// Dock: on the dashboard it is large and central (Switch style, circles
-    /// with the focused one highlighted and named below); elsewhere it is a
-    /// compact centered pill.
-    pub(super) fn dock(&mut self, g: &mut Gfx, area: Rect, model: &Model, big: bool) {
+    /// Dock: large central pill (Switch style) with colored icons; the
+    /// focused one is filled with the accent and named below.
+    pub(super) fn dock(&mut self, g: &mut Gfx, area: Rect, model: &Model) {
         let (k, c) = (self.k, self.theme.colors.clone());
         let items = [
             (DockItem::Apps, Icon::Apps),
@@ -69,51 +68,24 @@ impl Ui {
             (DockItem::Power, Icon::Power),
         ];
         let palette = |i: usize| c.tile_palette[[4, 1, 7, 0][i % 4] % c.tile_palette.len()];
-        if big {
-            let (slot, d) = (88.0 * k, 66.0 * k);
-            let pill = Rect::from_center(area.center(), slot * items.len() as f32 + 28.0 * k, 92.0 * k);
+            let (slot, d) = (66.0 * k, 50.0 * k);
+            let pill = Rect::from_center(area.center(), slot * items.len() as f32 + 20.0 * k, 68.0 * k);
             self.card(g, pill, pill.h / 2.0, c.surface);
             for (i, (item, icon)) in items.iter().enumerate() {
-                let center = pt(pill.x + 14.0 * k + slot * (i as f32 + 0.5), pill.center().y);
+                let center = pt(pill.x + 10.0 * k + slot * (i as f32 + 0.5), pill.center().y);
                 let focused = model.focus == Focus::Dock(i);
                 let seg = Rect::from_center(center, slot, pill.h);
                 if focused {
-                    let r = Rect::from_center(center, d + 8.0 * k, d + 8.0 * k);
-                    g.fill_rrect(r.expand(5.0 * k), r.w / 2.0 + 5.0 * k, c.accent.with_alpha_mul(0.28));
+                    let r = Rect::from_center(center, d + 4.0 * k, d + 4.0 * k);
+                    g.fill_rrect(r.expand(4.0 * k), r.w / 2.0 + 4.0 * k, c.accent.with_alpha_mul(0.28));
                     g.fill_rrect(r, r.w / 2.0, c.accent);
-                    g.icon(*icon, Rect::from_center(center, 34.0 * k, 34.0 * k), c.accent_text);
-                    g.text_anchored(item.label(), FontId::Bold, 20.0 * k, c.on_bg, pt(center.x, pill.bottom() + 26.0 * k), 0.5, 0.5);
+                    g.icon(*icon, Rect::from_center(center, 28.0 * k, 28.0 * k), c.accent_text);
+                    g.text_anchored(item.label(), FontId::Bold, 17.0 * k, c.on_bg, pt(center.x, pill.y - 16.0 * k), 0.5, 0.5);
                 } else {
-                    g.icon(*icon, Rect::from_center(center, 32.0 * k, 32.0 * k), palette(i));
+                    g.icon(*icon, Rect::from_center(center, 26.0 * k, 26.0 * k), palette(i));
                 }
                 self.hits.push((seg, Hit::Dock(i)));
             }
-        } else {
-            let btn = 40.0 * k;
-            let widths: Vec<f32> = items
-                .iter()
-                .enumerate()
-                .map(|(i, (item, _))| if model.focus == Focus::Dock(i) { btn + g.text_width(item.label(), FontId::Bold, 15.0 * k) + 18.0 * k } else { btn })
-                .collect();
-            let total = widths.iter().sum::<f32>() + 6.0 * k * (items.len() as f32 - 1.0) + 12.0 * k;
-            let dock = Rect::from_center(area.center(), total, btn + 10.0 * k);
-            self.card(g, dock, dock.h / 2.0, c.surface);
-            let mut x = dock.x + 6.0 * k;
-            for (i, ((item, icon), w)) in items.iter().zip(&widths).enumerate() {
-                let seg = Rect::new(x, dock.y + 5.0 * k, *w, btn);
-                let focused = model.focus == Focus::Dock(i);
-                if focused {
-                    g.fill_rrect(seg, seg.h / 2.0, c.accent);
-                }
-                let fg = if focused { c.accent_text } else { c.text_dim };
-                g.icon(*icon, Rect::from_center(pt(seg.x + btn / 2.0, seg.center().y), 22.0 * k, 22.0 * k), fg);
-                if focused {
-                    g.text_anchored(item.label(), FontId::Bold, 15.0 * k, fg, pt(seg.x + btn - 2.0 * k, seg.center().y), 0.0, 0.5);
-                }
-                self.hits.push((seg, Hit::Dock(i)));
-                x += w + 6.0 * k;
-            }
-        }
     }
 
     /// Discreet button help: plain text on the background, bottom right.

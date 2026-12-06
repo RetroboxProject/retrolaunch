@@ -26,10 +26,10 @@ impl Ui {
             return;
         }
         let cur = &v.systems[model.system_cursor.min(n - 1)];
-        // Info card of the selected system (bottom).
+        // Info card of the selected system (above the grid).
         let info_h = 64.0 * k;
-        let info = Rect::from_center(pt(r.center().x, r.bottom() - info_h / 2.0), (560.0 * k).min(r.w), info_h);
-        let area = Rect::new(r.x, r.y, r.w, r.h - info_h - 14.0 * k);
+        let info = Rect::from_center(pt(r.center().x, r.y + info_h / 2.0), (560.0 * k).min(r.w), info_h);
+        let area = Rect::new(r.x, r.y + info_h + 14.0 * k, r.w, r.h - info_h - 14.0 * k);
         match self.theme.layout.systems {
             SystemsLayout::Grid => self.systems_grid(g, area, model, v, dt),
             SystemsLayout::Carousel => self.systems_carousel(g, area, model, v, dt),
