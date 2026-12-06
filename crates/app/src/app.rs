@@ -18,9 +18,18 @@ use retrolaunch_core::{scan_roms, Button, Config, SortKey, System};
 use std::sync::Arc;
 use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
-use retrolaunch_core::services::{Capabilities, Reply, Request};
+use retrolaunch_core::apps::AppEntry;
+use retrolaunch_core::services::windows::{self, Decision};
+use retrolaunch_core::services::{Capabilities, Domain, NetState, Reply, Request, Window};
+use retrolaunch_core::status::Battery;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+/// How often the top bar re-reads the battery and the network.
+const STATUS_EVERY: Duration = Duration::from_secs(10);
+
+/// How long to wait for a window to close before giving up.
+const CLOSE_WAIT: Duration = Duration::from_secs(6);
 
 const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Medium.ttf");
 const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
@@ -70,6 +79,29 @@ struct State {
     reply_rx: Receiver<Reply>,
     /// A Players card being pressed or dragged with the mouse or a finger.
     drag: Option<Drag>,
+    /// Top-bar status, refreshed every few seconds.
+    net_status: Option<NetState>,
+    net_pending: bool,
+    battery: Option<Battery>,
+    status_at: Option<Instant>,
+    /// Installed desktop applications (Applications card), in card order.
+    apps: Vec<AppEntry>,
+    /// Id of the app the launcher started last.
+    launched_app: Option<String>,
+    /// Spawned app processes, reaped when they exit.
+    app_children: Vec<std::process::Child>,
+    app_flow: AppFlow,
+}
+
+/// Where an application request stands while the window list is being read.
+enum AppFlow {
+    Idle,
+    /// Waiting for the window list to decide between start / bring forward / ask.
+    Checking(usize),
+    /// The user chose to replace the open app; waiting for the list to find its window.
+    Finding(usize),
+    /// Close requested; polling until the window is gone, then start `target`.
+    Closing { target: usize, window: Window, until: Instant, next: Instant },
 }
 
 /// Pointer drag of a Players card. It only becomes a drag after moving a few
@@ -253,8 +285,134 @@ impl State {
             }
         }
         while let Ok(reply) = self.reply_rx.try_recv() {
+            match &reply {
+                Reply::Windows(w) => {
+                    self.windows_reply(w);
+                    continue;
+                }
+                Reply::Failed { domain: Domain::Windows, message } => {
+                    self.windows_failed(message);
+                    continue;
+                }
+                Reply::NetStatus(n) => {
+                    self.net_pending = false;
+                    self.net_status = n.clone();
+                    continue;
+                }
+                // A settings answer is fresher than the last poll.
+                Reply::Net(n) => self.net_status = Some(n.clone()),
+                _ => {}
+            }
             let fx = self.model.service_reply(reply);
             self.apply(fx);
+        }
+    }
+
+    /// Starts the application at `i` as a detached process.
+    fn spawn_app(&mut self, i: usize) {
+        let Some(app) = self.apps.get(i) else { return };
+        let Some((program, args)) = app.argv.split_first() else { return };
+        match std::process::Command::new(program).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn() {
+            Ok(child) => {
+                self.launched_app = Some(app.id.clone());
+                self.app_children.push(child);
+                self.model.apps = None;
+            }
+            Err(e) => {
+                let name = app.name.clone();
+                self.toast(format!("Cannot start «{name}»: {e}"));
+            }
+        }
+    }
+
+    /// Without window management the launcher can only avoid starting the same app twice.
+    fn launch_app_blind(&mut self, i: usize) {
+        let same = self.apps.get(i).is_some_and(|a| self.launched_app.as_deref() == Some(a.id.as_str()));
+        if same && self.app_children.iter_mut().any(|c| c.try_wait().is_ok_and(|s| s.is_none())) {
+            self.toast("This application is already running");
+        } else {
+            self.spawn_app(i);
+        }
+    }
+
+    fn request_app(&mut self, i: usize) {
+        if !matches!(self.app_flow, AppFlow::Idle) || i >= self.apps.len() {
+            return;
+        }
+        if self.caps.windows && self.req_tx.send(Request::WinList).is_ok() {
+            self.app_flow = AppFlow::Checking(i);
+        } else {
+            self.launch_app_blind(i);
+        }
+    }
+
+    fn windows_reply(&mut self, windows: &[Window]) {
+        match std::mem::replace(&mut self.app_flow, AppFlow::Idle) {
+            AppFlow::Checking(i) => match windows::decide(&self.apps, i, windows, self.launched_app.as_deref()) {
+                Decision::Launch => self.spawn_app(i),
+                Decision::Focus(w) => {
+                    let _ = self.req_tx.send(Request::WinActivate(w));
+                    self.model.apps = None;
+                }
+                Decision::AskReplace { running, .. } => {
+                    let name = self.apps[running].name.clone();
+                    self.model.ask_replace(name, i);
+                }
+            },
+            AppFlow::Finding(target) => match windows::running_app(&self.apps, windows, self.launched_app.as_deref()) {
+                Some((_, w)) => {
+                    let window = w.clone();
+                    if self.req_tx.send(Request::WinClose(window.clone())).is_ok() {
+                        let now = Instant::now();
+                        self.app_flow = AppFlow::Closing { target, window, until: now + CLOSE_WAIT, next: now + Duration::from_millis(300) };
+                    }
+                }
+                None => self.spawn_app(target),
+            },
+            AppFlow::Closing { target, window, until, next } => {
+                if !windows.contains(&window) {
+                    self.spawn_app(target);
+                } else {
+                    self.app_flow = AppFlow::Closing { target, window, until, next };
+                }
+            }
+            AppFlow::Idle => {}
+        }
+    }
+
+    fn windows_failed(&mut self, message: &str) {
+        match std::mem::replace(&mut self.app_flow, AppFlow::Idle) {
+            AppFlow::Checking(i) => self.launch_app_blind(i),
+            AppFlow::Idle => {}
+            _ => self.toast(format!("Could not close the application: {message}")),
+        }
+    }
+
+    /// Timed work of an application switch, plus reaping finished children.
+    fn poll_apps(&mut self) {
+        self.app_children.retain_mut(|c| c.try_wait().is_ok_and(|s| s.is_none()));
+        if let AppFlow::Closing { until, next, target, window } = &self.app_flow {
+            let (target, window) = (*target, window.clone());
+            let (until, next) = (*until, *next);
+            let now = Instant::now();
+            if now >= until {
+                self.app_flow = AppFlow::Idle;
+                self.toast("The application did not close");
+            } else if now >= next && self.req_tx.send(Request::WinList).is_ok() {
+                self.app_flow = AppFlow::Closing { target, window, until, next: now + Duration::from_millis(300) };
+            }
+        }
+    }
+
+    /// Refreshes the battery and connectivity shown in the top bar.
+    fn refresh_status(&mut self) {
+        if self.caps_rx.is_some() || self.status_at.is_some_and(|t| t.elapsed() < STATUS_EVERY) {
+            return;
+        }
+        self.status_at = Some(Instant::now());
+        self.battery = self.platform.battery();
+        if self.caps.network && !self.net_pending {
+            self.net_pending = self.req_tx.send(Request::NetStatus).is_ok();
         }
     }
 
@@ -282,6 +440,14 @@ impl State {
     fn apply(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
+                Effect::LaunchApp(i) => self.request_app(i),
+                Effect::ReplaceApp(i) => {
+                    if self.caps.windows && self.req_tx.send(Request::WinList).is_ok() {
+                        self.app_flow = AppFlow::Finding(i);
+                    } else {
+                        self.spawn_app(i);
+                    }
+                }
                 Effect::Launch { system, game } => {
                     self.start_launch(system, game);
                 }
@@ -450,7 +616,17 @@ pub fn run() -> Result<(), String> {
         req_tx,
         reply_rx,
         drag: None,
+        net_status: None,
+        net_pending: false,
+        battery: None,
+        status_at: None,
+        apps: Vec::new(),
+        launched_app: None,
+        app_children: Vec::new(),
+        app_flow: AppFlow::Idle,
     };
+    st.apps = st.platform.apps();
+    st.model.app_names = st.apps.iter().map(|a| a.name.clone()).collect();
     if let Some(e) = err {
         st.toast(e);
     }
@@ -478,6 +654,8 @@ pub fn run() -> Result<(), String> {
         st.poll_scan();
         st.poll_running();
         st.poll_services();
+        st.refresh_status();
+        st.poll_apps();
         pads.text_mode = st.model.settings.as_ref().is_some_and(retrolaunch_core::settings::Screen::wants_text);
         st.pad_infos = pads.pad_infos();
         st.pad_entries = pads
@@ -638,6 +816,8 @@ pub fn run() -> Result<(), String> {
         gfx.begin_frame();
         let power = st.platform.power_actions();
         let pad_activity = pads.activity();
+        let pad_charge = pads.charge_levels();
+        let link = st.net_status.as_ref().map(retrolaunch_core::status::link);
         let playing = st.running.as_ref().map(|r| format!("Playing «{}»…", r.name));
         let view = View {
             systems: &st.systems,
@@ -645,11 +825,15 @@ pub fn run() -> Result<(), String> {
             power: &power,
             retrobox: st.retrobox_active(),
             caps: st.caps,
+            apps: &st.apps,
             themes: &st.theme_list,
             loading,
             error: st.scan_error.as_deref(),
             toast: playing.as_deref().or_else(|| st.toast.as_ref().map(|(t, _)| t.as_str())),
             pad_activity: &pad_activity,
+            pad_charge: &pad_charge,
+            link,
+            battery: st.battery,
             pads: &st.pad_entries,
             overlay: st.overlay.as_ref(),
             identify: st.identify.map(|(i, _)| i),

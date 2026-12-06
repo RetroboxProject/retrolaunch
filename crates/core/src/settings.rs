@@ -976,6 +976,9 @@ impl Screen {
 
     /// Feeds a service reply into the page data.
     pub fn reply(&mut self, r: Reply) -> Vec<Effect> {
+        if matches!(r, Reply::NetStatus(_) | Reply::Windows(_) | Reply::Failed { domain: Domain::Windows, .. }) {
+            return Vec::new(); // the top bar's or the app menu's, not a settings answer
+        }
         self.pending = self.pending.saturating_sub(1);
         let mut fx = Vec::new();
         match r {
@@ -989,6 +992,7 @@ impl Screen {
                     fx.push(self.request(Request::NetScan, text::SCANNING_WIFI));
                 }
             }
+            Reply::NetStatus(_) | Reply::Windows(_) => {}
             Reply::Wifi(l) => self.wifi = Some(l),
             Reply::Bt(s) => self.bt = Some(s),
             Reply::Audio(s) => self.audio = Some(s),

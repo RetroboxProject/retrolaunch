@@ -1,6 +1,7 @@
 //! Launcher views, parameterized by the theme. They draw the state of
 //! `core::nav::Model` and register click areas; they do not decide navigation.
 
+mod apps;
 mod card;
 mod chrome;
 mod games;
@@ -24,6 +25,7 @@ pub struct View<'a> {
     pub power: &'a [PowerAction],
     pub retrobox: bool,
     pub caps: retrolaunch_core::services::Capabilities,
+    pub apps: &'a [retrolaunch_core::apps::AppEntry],
     pub themes: &'a [ThemeEntry],
     pub pads: &'a [retrolaunch_core::nav::PadEntry],
     pub overlay: Option<&'a overlay::Overlay>,
@@ -34,6 +36,12 @@ pub struct View<'a> {
     pub toast: Option<&'a str>,
     /// Per pad in player order: `(anything held, HOTKEY held)`.
     pub pad_activity: &'a [(bool, bool)],
+    /// Per pad in player order: battery level.
+    pub pad_charge: &'a [retrolaunch_core::status::ChargeLevel],
+    /// Connectivity, once the network service has answered (`None` without one).
+    pub link: Option<retrolaunch_core::status::Link>,
+    /// The machine's battery, when it has one.
+    pub battery: Option<retrolaunch_core::status::Battery>,
     /// Players card being dragged: `(index, pointer position in pixels)`.
     pub drag: Option<(usize, crate::geom::Pt)>,
 }
@@ -53,6 +61,8 @@ pub struct Ui {
     pub(crate) time: f32,
     /// Smoothed activity glow per pad: `(held, hotkey)` in 0..1.
     pad_glow: Vec<(f32, f32)>,
+    /// First visible row of the Applications card.
+    apps_scroll: usize,
 }
 
 pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
@@ -65,7 +75,7 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new() }
+        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_scroll: 0 }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -115,6 +125,9 @@ impl Ui {
         }
         if model.players.is_some() {
             self.players(g, screen, model, v);
+        }
+        if model.apps.is_some() {
+            self.apps_card(g, screen, model, v);
         }
         if let Some(s) = &model.settings {
             self.settings_screen(g, screen, s);

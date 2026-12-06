@@ -33,9 +33,29 @@ impl ViewStyle {
     }
 }
 
+/// How the Applications card lays its apps out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AppsStyle {
+    #[default]
+    Grid,
+    List,
+}
+
+impl AppsStyle {
+    pub fn toggled(self) -> Self {
+        match self {
+            AppsStyle::Grid => AppsStyle::List,
+            AppsStyle::List => AppsStyle::Grid,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Layout of the Applications card.
+    pub apps_view: AppsStyle,
     /// Default view of the game lists.
     pub gamelist_view: ViewStyle,
     /// Per-system overrides (key = Batocera name).
@@ -58,6 +78,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            apps_view: AppsStyle::default(),
             gamelist_view: ViewStyle::default(),
             system_views: BTreeMap::new(),
             roms_dir: PathBuf::from("/var/penguintb/juegos/roms"),

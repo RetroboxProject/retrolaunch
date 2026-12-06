@@ -6,6 +6,7 @@ use crate::geom::{pt, Pt};
 use retrolaunch_core::input::Button;
 use retrolaunch_core::inputcfg::{self, BindKind, DeviceId, InputConfig, InputConfigs, RawEvent, Translator};
 use retrolaunch_core::launch::{is_sensor, PadInfo};
+use retrolaunch_core::status::ChargeLevel;
 use retrolaunch_core::players::{self, Connected};
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
@@ -219,6 +220,22 @@ impl Pads {
                     p.held.contains(&(b.kind, b.id)) && (b.kind != BindKind::Hat || self.hat_has(p, b))
                 });
                 (!p.held.is_empty(), hotkey)
+            })
+            .collect()
+    }
+
+    /// Battery of each pad in player order, as SDL reports it.
+    pub fn charge_levels(&self) -> Vec<ChargeLevel> {
+        use sdl2::joystick::PowerLevel;
+        self.pads
+            .iter()
+            .map(|(_, p)| match p._joy.power_level() {
+                Ok(PowerLevel::Empty) => ChargeLevel::Empty,
+                Ok(PowerLevel::Low) => ChargeLevel::Low,
+                Ok(PowerLevel::Medium) => ChargeLevel::Medium,
+                Ok(PowerLevel::Full) => ChargeLevel::Full,
+                Ok(PowerLevel::Wired) => ChargeLevel::Wired,
+                Ok(PowerLevel::Unknown) | Err(_) => ChargeLevel::Unknown,
             })
             .collect()
     }

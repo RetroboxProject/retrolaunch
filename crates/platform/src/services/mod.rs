@@ -7,6 +7,7 @@ mod bluetooth;
 mod display;
 mod network;
 mod runner;
+mod windows;
 
 use retrolaunch_core::services::Services;
 use std::path::PathBuf;
@@ -21,7 +22,8 @@ pub fn detect(run: Arc<dyn Runner>, cache: PathBuf) -> Services {
         network: network::NmCli::detect(run.clone()).map(|s| Arc::new(s) as _),
         bluetooth: bluetooth::BlueZ::detect(run.clone()).map(|s| Arc::new(s) as _),
         audio: audio::Audio::detect(run.clone(), cache).map(|s| Arc::new(s) as _),
-        display: display::Display::detect(run).map(|s| Arc::new(s) as _),
+        display: display::Display::detect(run.clone()).map(|s| Arc::new(s) as _),
+        windows: windows::Windows::detect(run).map(|s| Arc::new(s) as _),
     }
 }
 

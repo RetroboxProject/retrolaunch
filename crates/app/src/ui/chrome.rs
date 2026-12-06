@@ -5,6 +5,7 @@ use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
 use retrolaunch_core::nav::{DockItem, Focus, Hit, MenuKind, Model, Tab};
 use retrolaunch_core::ViewStyle;
+use retrolaunch_core::status::Link;
 use retrolaunch_theme::Color;
 
 impl Ui {
@@ -39,10 +40,25 @@ impl Ui {
         self.pad_glow.resize(n, (0.0, 0.0));
         let (icon, gap) = (20.0 * k, 7.0 * k);
         let pads_w = if n == 0 { 0.0 } else { n as f32 * (icon + gap) + 8.0 * k };
-        let w = tw + pads_w + 36.0 * k;
+        // System status: connectivity icon and the machine's battery.
+        let batt_text = v.battery.map(|b| format!("{}%", b.percent));
+        let batt_w = batt_text.as_ref().map_or(0.0, |t| 26.0 * k + 6.0 * k + g.text_width(t, FontId::Bold, 14.0 * k) + 14.0 * k);
+        let link_w = if v.link.is_some() { icon + 12.0 * k } else { 0.0 };
+        let w = tw + pads_w + link_w + batt_w + 36.0 * k;
         let pill = Rect::new(bar.right() - w, bar.y, w, bar.h);
         self.card(g, pill, bar.h / 2.0, c.surface);
         let mut x = pill.x + 18.0 * k;
+        if let Some(link) = v.link {
+            self.link_icon(g, Rect::from_center(pt(x + icon / 2.0, pill.center().y), icon, icon), link);
+            x += icon + 12.0 * k;
+        }
+        if let (Some(b), Some(t)) = (v.battery, &batt_text) {
+            let body = Rect::from_center(pt(x + 11.0 * k, pill.center().y), 22.0 * k, 12.0 * k);
+            self.battery_glyph(g, body, b.percent as f32 / 100.0, b.charging, b.is_low());
+            x += 26.0 * k + 6.0 * k;
+            g.text_anchored(t, FontId::Bold, 14.0 * k, c.text, pt(x, pill.center().y), 0.0, 0.5);
+            x += g.text_width(t, FontId::Bold, 14.0 * k) + 14.0 * k;
+        }
         for (i, (held, hot)) in v.pad_activity.iter().enumerate() {
             let target = (if *held { 1.0 } else { 0.0 }, if *hot { 1.0 } else { 0.0 });
             let glow = &mut self.pad_glow[i];
@@ -51,11 +67,50 @@ impl Ui {
             let idle = c.text_dim.with_alpha_mul(0.55);
             let lit = c.pad_active.lerp(c.pad_hotkey, glow.1);
             let color = idle.lerp(lit, glow.0.max(glow.1));
-            g.icon(Icon::Gamepad, Rect::from_center(pt(x + icon / 2.0, pill.center().y), icon, icon), color);
+            let pad_y = if v.pad_charge.get(i).and_then(|l| l.fraction()).is_some() { pill.center().y - 3.0 * k } else { pill.center().y };
+            g.icon(Icon::Gamepad, Rect::from_center(pt(x + icon / 2.0, pad_y), icon, icon), color);
+            if let Some(level) = v.pad_charge.get(i).filter(|l| l.fraction().is_some()) {
+                let bar = Rect::new(x + 1.0 * k, pad_y + icon / 2.0 + 2.0 * k, icon - 2.0 * k, 3.0 * k);
+                self.charge_bar(g, bar, level.fraction().unwrap_or(0.0), level.is_low());
+            }
             x += icon + gap;
         }
         x += if n == 0 { 0.0 } else { 8.0 * k };
         g.text_anchored(&now, FontId::Bold, 18.0 * k, c.text, pt(x, pill.center().y), 0.0, 0.5);
+    }
+
+    /// Connectivity glyph: wired, Wi-Fi, or either one struck through.
+    fn link_icon(&self, g: &mut Gfx, r: Rect, link: Link) {
+        let c = &self.theme.colors;
+        let (icon, color) = match link {
+            Link::Ethernet => (Icon::Ethernet, c.text),
+            Link::Wifi => (Icon::Wifi, c.text),
+            Link::NoInternet => (Icon::Wifi, c.text_dim.with_alpha_mul(0.7)),
+            Link::Offline => (Icon::Wifi, c.text_dim.with_alpha_mul(0.45)),
+        };
+        g.icon(icon, r, color);
+        if matches!(link, Link::Offline | Link::NoInternet) {
+            let k = self.k;
+            g.line(pt(r.x + 2.0 * k, r.bottom() - 2.0 * k), pt(r.right() - 2.0 * k, r.y + 2.0 * k), 2.2 * k, Color::rgb(214, 76, 70));
+        }
+    }
+
+    /// Battery outline with a terminal nub and a fill that turns red when low.
+    fn battery_glyph(&self, g: &mut Gfx, body: Rect, fraction: f32, charging: bool, low: bool) {
+        let (k, c) = (self.k, &self.theme.colors);
+        g.stroke_rrect(body, 3.0 * k, 1.6 * k, c.text_dim);
+        g.fill_rrect(Rect::new(body.right() + 1.0 * k, body.center().y - 2.5 * k, 2.2 * k, 5.0 * k), 1.0 * k, c.text_dim);
+        let fill = Rect::new(body.x + 2.5 * k, body.y + 2.5 * k, ((body.w - 5.0 * k) * fraction.clamp(0.0, 1.0)).max(1.5 * k), body.h - 5.0 * k);
+        let color = if low { Color::rgb(214, 76, 70) } else if charging { c.accent } else { c.text };
+        g.fill_rrect(fill, 1.5 * k, color);
+    }
+
+    /// Thin gauge under a gamepad icon.
+    fn charge_bar(&self, g: &mut Gfx, bar: Rect, fraction: f32, low: bool) {
+        let (k, c) = (self.k, &self.theme.colors);
+        g.fill_rrect(bar, 1.5 * k, c.text_dim.with_alpha_mul(0.3));
+        let color = if low { Color::rgb(214, 76, 70) } else { c.pad_active };
+        g.fill_rrect(Rect::new(bar.x, bar.y, bar.w * fraction.clamp(0.0, 1.0), bar.h), 1.5 * k, color);
     }
 
     /// Dock: large central pill (Switch style) with colored icons; the
@@ -103,7 +158,7 @@ impl Ui {
         let total: f32 = widths.iter().map(|(bw, lw)| bw + 6.0 * k + lw + 20.0 * k).sum::<f32>() - 20.0 * k;
         let mut x = bar.right() - total;
         // Over a modal's dimmed backdrop the usual dim tone would vanish.
-        let dim = if model.settings.is_some() || model.players.is_some() { Color::rgba(245, 247, 248, 230) } else { c.on_bg_dim };
+        let dim = if model.settings.is_some() || model.players.is_some() || model.apps.is_some() { Color::rgba(245, 247, 248, 230) } else { c.on_bg_dim };
         for ((b, l), (bw, lw)) in hints.iter().zip(widths) {
             let badge = Rect::new(x, bar.center().y - 9.0 * k, bw, 18.0 * k);
             g.stroke_rrect(badge, 9.0 * k, 1.4 * k, dim.with_alpha_mul(0.8));
@@ -119,6 +174,13 @@ impl Ui {
 pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
     if let Some(s) = &model.settings {
         return s.hints();
+    }
+    if let Some(a) = &model.apps {
+        if a.ask.is_some() {
+            return vec![("A", "Close and open"), ("B", "Cancel")];
+        }
+        let other = if v.config.apps_view == retrolaunch_core::AppsStyle::Grid { "List" } else { "Grid" };
+        return vec![("A", "Open"), ("X", other), ("B", "Back")];
     }
     if let Some(p) = &model.players {
         return if p.grabbed { vec![("D-pad", "Move"), ("A", "Drop"), ("B", "Drop")] } else { vec![("A", "Remap"), ("Y", "Move"), ("X", "Keyboard"), ("B", "Back")] };

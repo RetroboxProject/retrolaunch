@@ -39,6 +39,14 @@ pub trait Platform {
     fn retrobox_available(&self) -> bool {
         false
     }
+    /// Applications the launcher can start from its Applications card.
+    fn apps(&self) -> Vec<crate::apps::AppEntry> {
+        Vec::new()
+    }
+    /// The machine's own battery, if it has one (laptops, handhelds).
+    fn battery(&self) -> Option<crate::status::Battery> {
+        None
+    }
     /// Network, Bluetooth, audio and display services this platform offers
     /// (blocking; the app runs them on a worker thread). None by default.
     fn services(&self) -> crate::services::Services {

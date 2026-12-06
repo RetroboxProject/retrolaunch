@@ -77,6 +77,24 @@ Y test sound (↓ for device and volume). The lists and Display stay as lists (A
 changes a value). Wi-Fi passwords are typed on an on-screen keyboard (gamepad) or the physical keyboard.
 The service calls run one at a time on a worker thread; the UI never blocks.
 
+## Top bar status
+
+The right pill shows connectivity (Ethernet / Wi-Fi / none), the machine's battery when it has one
+(`/sys/class/power_supply`, peripherals excluded) and a gauge under each gamepad icon (SDL battery
+level; wired pads show none). Both refresh every 10 s on the service worker, never blocking the UI.
+
+## Applications
+
+Dock → Applications (or Main menu) opens a card over the dashboard with every `.desktop` app found in
+the XDG data dirs (icon and name, as a grid or a list; X switches and the choice is saved as
+`apps_view`). Only PNG/JPEG icons are drawn for now (others get a coloured initial).
+
+Window handling is meant for Openbox and labwc with no desktop behind: `wmctrl` (X11) or `wlrctl`
+(wlroots) list, raise and close windows. Asking for an app that is already open brings its window
+forward (matched through `StartupWMClass`, the desktop id or the program name); asking for a
+different one while another is open offers to close it first. Without either tool the launcher just
+avoids starting the same app twice.
+
 ## Development
 
 ```

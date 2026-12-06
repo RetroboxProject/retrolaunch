@@ -5,6 +5,8 @@
 //! the OS/UI translates keyboard, gamepad and mouse to [`input::Button`] and the
 //! [`nav`] model decides what happens. All navigation is testable without graphics.
 
+pub mod apps;
+pub mod appsmenu;
 pub mod cards;
 pub mod config;
 pub mod dashboard;
@@ -22,10 +24,11 @@ pub mod retrobox;
 pub mod scanner;
 pub mod services;
 pub mod settings;
+pub mod status;
 pub mod systems;
 pub mod vkeyboard;
 
-pub use config::{Config, ViewStyle};
+pub use config::{AppsStyle, Config, ViewStyle};
 pub use gamelist::GameEntry;
 pub use input::Button;
 pub use platform::{AppDirs, PowerAction};

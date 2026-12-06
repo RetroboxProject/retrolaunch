@@ -7,6 +7,7 @@
 //! * bottom dock (Apps, Settings, Power) reached with ↓
 //! * modal menus (Start = main menu, Select = options) on a stack
 
+use crate::appsmenu::{self, AppsView};
 use crate::cards;
 use crate::dashboard::{self, TileKind};
 use crate::games::{self, GameSort};
@@ -14,7 +15,7 @@ use crate::launch;
 use crate::scanner::sort_systems;
 use crate::services::{Capabilities, Reply, Request};
 use crate::settings::{self, Page};
-use crate::{Button, Config, PowerAction, SortKey, System, ViewStyle};
+use crate::{AppsStyle, Button, Config, PowerAction, SortKey, System, ViewStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -54,7 +55,6 @@ pub enum MenuKind {
     GameOptions,
     Settings,
     SystemSort,
-    Apps,
     Power,
     ConfirmPower(PowerAction),
 }
@@ -68,6 +68,7 @@ pub struct MenuState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
     Open(MenuKind),
+    OpenApps,
     Back,
     Close,
     CycleViewStyle,
@@ -139,11 +140,19 @@ pub enum Hit {
     KeyboardConfig,
     /// Key `(row, col)` of the on-screen keyboard.
     Key(usize, usize),
+    /// Application in the Applications card.
+    App(usize),
+    /// Answer to the "close the open app?" question.
+    Answer(bool),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Launch { system: usize, game: usize },
+    /// Start (or bring forward) the application at this index.
+    LaunchApp(usize),
+    /// Close the open application, then start this one.
+    ReplaceApp(usize),
     Power(PowerAction),
     Rescan,
     /// Open the mapping screen of a joystick (SDL instance id).
@@ -218,6 +227,12 @@ pub struct PlayersView {
 pub const PLAYER_COLS: usize = 4;
 
 pub struct Model {
+    /// Applications card, when open.
+    pub apps: Option<AppsView>,
+    /// Names of the installed applications, in card order.
+    pub app_names: Vec<String>,
+    /// Visible grid columns of the Applications card (1 = list); set by the renderer.
+    pub apps_cols: usize,
     pub players: Option<PlayersView>,
     /// Network / Bluetooth / audio / display page, when open.
     pub settings: Option<settings::Screen>,
@@ -246,6 +261,9 @@ impl Default for Model {
             system_cursor: 0,
             games: None,
             menus: vec![],
+            apps: None,
+            app_names: Vec::new(),
+            apps_cols: 1,
             players: None,
             settings: None,
             grid_cols: 1,
@@ -283,6 +301,8 @@ impl Model {
             self.handle_settings(b, &mut fx);
         } else if self.players.is_some() {
             self.handle_players(b, ctx, &mut fx);
+        } else if self.apps.is_some() {
+            self.handle_apps(b, ctx, &mut fx);
         } else if !self.menus.is_empty() {
             self.handle_menu(b, ctx, &mut fx);
         } else if b == Button::Start {
@@ -342,6 +362,18 @@ impl Model {
                     v.cursor = i;
                 }
                 true
+            }
+            Hit::App(i) => {
+                let Some(v) = self.apps.as_mut().filter(|v| v.ask.is_none()) else { return vec![] };
+                let same = v.cursor == i;
+                v.cursor = i;
+                same
+            }
+            Hit::Answer(yes) => {
+                if self.apps.as_ref().is_none_or(|v| v.ask.is_none()) {
+                    return vec![];
+                }
+                return self.handle(if yes { Button::A } else { Button::B }, ctx);
             }
             Hit::Setting(i) => {
                 let fx = self.settings.as_mut().map(|s| s.pointer(i)).unwrap_or_default();
@@ -447,6 +479,31 @@ impl Model {
         }
     }
 
+    fn handle_apps(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let (n, cols) = (self.app_names.len(), if ctx.config.apps_view == AppsStyle::Grid { self.apps_cols } else { 1 });
+        let Some(v) = self.apps.as_mut() else { return };
+        match v.handle(b, n, cols) {
+            appsmenu::Outcome::Nothing => {}
+            appsmenu::Outcome::Launch(i) => fx.push(Effect::LaunchApp(i)),
+            appsmenu::Outcome::Replace(i) => {
+                self.apps = None;
+                fx.push(Effect::ReplaceApp(i));
+            }
+            appsmenu::Outcome::ToggleStyle => {
+                ctx.config.apps_view = ctx.config.apps_view.toggled();
+                fx.push(Effect::SaveConfig);
+            }
+            appsmenu::Outcome::Close => self.apps = None,
+        }
+    }
+
+    /// The app launcher found another app open: ask whether to close it.
+    pub fn ask_replace(&mut self, running: String, target: usize) {
+        if let Some(v) = self.apps.as_mut() {
+            v.ask_replace(running, target);
+        }
+    }
+
     /// A card was dragged with the mouse or a finger onto another one.
     pub fn drag_players(&mut self, from: usize, to: usize) -> Vec<Effect> {
         match self.players.as_mut() {
@@ -496,7 +553,10 @@ impl Model {
             Button::Up | Button::B => self.focus = Focus::Content,
             Button::A => {
                 let kind = match DockItem::ALL[i] {
-                    DockItem::Apps => MenuKind::Apps,
+                    DockItem::Apps => {
+                        self.apps = Some(AppsView::default());
+                        return;
+                    }
                     // Controllers go straight to the player cards.
                     DockItem::Controllers => {
                         self.players = Some(PlayersView::default());
@@ -635,7 +695,6 @@ impl Model {
             MenuKind::GameOptions => "OPTIONS".into(),
             MenuKind::Settings => "SETTINGS".into(),
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
-            MenuKind::Apps => "APPLICATIONS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
         }
@@ -647,7 +706,7 @@ impl Model {
         match kind {
             MenuKind::Main => vec![
                 MenuItem::new("Settings", Open(MenuKind::Settings)),
-                MenuItem::new("Applications", Open(MenuKind::Apps)),
+                MenuItem::new("Applications", OpenApps),
                 MenuItem::new("Refresh game lists", Rescan),
                 MenuItem::new("Shut down / restart", Open(MenuKind::Power)),
                 MenuItem::new("Close", Close),
@@ -709,7 +768,6 @@ impl Model {
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
                 .collect(),
-            MenuKind::Apps => vec![MenuItem::new("(pending: .desktop applications / Android)", Nothing)],
             MenuKind::Power => power.iter().map(|a| MenuItem::new(a.label(), Open(MenuKind::ConfirmPower(*a)))).collect(),
             MenuKind::ConfirmPower(a) => vec![
                 MenuItem::new(format!("Yes, {}", a.label().to_lowercase()), Power(a)),
@@ -752,6 +810,10 @@ impl Model {
     fn apply(&mut self, action: MenuAction, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         match action {
             MenuAction::Open(kind) => self.menus.push(MenuState { kind, cursor: 0 }),
+            MenuAction::OpenApps => {
+                self.menus.clear();
+                self.apps = Some(AppsView::default());
+            }
             MenuAction::Back => {
                 self.menus.pop();
             }
@@ -1018,6 +1080,36 @@ mod tests {
         assert!(f.model.games.is_none());
         f.model.pointer(Hit::System(1), &mut ctx);
         assert!(f.model.games.is_some());
+    }
+
+    #[test]
+    fn dock_apps_opens_the_card_and_a_launches_the_selected_app() {
+        let mut f = Fx::new();
+        f.model.app_names = vec!["Kodi".into(), "Mpv".into()];
+        f.model.focus = Focus::Dock(0);
+        f.press(&[A]);
+        assert!(f.model.apps.is_some() && f.model.menus.is_empty());
+        f.press(&[Down]); // list or grid, both have a next app
+        f.model.apps_cols = 1;
+        f.press(&[Down]);
+        assert_eq!(f.press(&[A]), vec![Effect::LaunchApp(1)]);
+        assert_eq!(f.press(&[X]), vec![Effect::SaveConfig]);
+        assert_eq!(f.config.apps_view, AppsStyle::List);
+        f.press(&[B]);
+        assert!(f.model.apps.is_none());
+    }
+
+    #[test]
+    fn replacing_an_open_app_needs_a_yes() {
+        let mut f = Fx::new();
+        f.model.app_names = vec!["Kodi".into(), "Mpv".into()];
+        f.model.apps = Some(AppsView::default());
+        f.model.ask_replace("Kodi".into(), 1);
+        assert!(f.press(&[Down, B]).is_empty(), "No keeps both as they are");
+        assert!(f.model.apps.as_ref().is_some_and(|v| v.ask.is_none()));
+        f.model.ask_replace("Kodi".into(), 1);
+        assert_eq!(f.press(&[A]), vec![Effect::ReplaceApp(1)]);
+        assert!(f.model.apps.is_none());
     }
 }
 

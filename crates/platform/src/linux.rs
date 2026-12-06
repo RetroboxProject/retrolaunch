@@ -1,9 +1,11 @@
+use retrolaunch_core::apps::AppEntry;
 use retrolaunch_core::platform::{AppDirs, Platform, PowerAction};
 use crate::services::SystemRunner;
 use retrolaunch_core::services::Services;
+use retrolaunch_core::status::{system_battery, Battery, SupplyEntry};
 use std::io;
 use std::sync::Arc;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const APP: &str = "retrolaunch";
@@ -49,9 +51,30 @@ impl Platform for LinuxPlatform {
         retrolaunch_core::retrobox::Install::discover().is_some()
     }
 
+    fn apps(&self) -> Vec<AppEntry> {
+        let lang = std::env::var("LC_MESSAGES").or_else(|_| std::env::var("LANG")).unwrap_or_default();
+        crate::apps::discover(&crate::apps::data_dirs(|k| std::env::var(k).ok()), &lang)
+    }
+
+    fn battery(&self) -> Option<Battery> {
+        system_battery(&read_supplies(Path::new("/sys/class/power_supply")))
+    }
+
     fn services(&self) -> Services {
         crate::services::detect(Arc::new(SystemRunner), self.dirs().cache)
     }
+}
+
+/// Reads the power-supply entries under `root` (`/sys/class/power_supply`).
+fn read_supplies(root: &Path) -> Vec<SupplyEntry> {
+    let Ok(dir) = std::fs::read_dir(root) else { return Vec::new() };
+    let field = |d: &Path, name: &str| std::fs::read_to_string(d.join(name)).map(|s| s.trim().to_string()).unwrap_or_default();
+    dir.flatten()
+        .map(|e| {
+            let p = e.path();
+            SupplyEntry { kind: field(&p, "type"), scope: field(&p, "scope"), capacity: field(&p, "capacity").parse().ok(), status: field(&p, "status") }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -77,5 +100,19 @@ mod tests {
         let d = xdg_dirs(env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x/cfg"), ("XDG_DATA_HOME", "rel")]));
         assert_eq!(d.config, PathBuf::from("/x/cfg/retrolaunch"));
         assert_eq!(d.data, PathBuf::from("/h/.local/share/retrolaunch"));
+    }
+
+    #[test]
+    fn reads_power_supplies_from_a_directory() {
+        let root = std::env::temp_dir().join(format!("rl-supply-{}", std::process::id()));
+        let bat = root.join("BAT0");
+        std::fs::create_dir_all(&bat).unwrap();
+        for (f, v) in [("type", "Battery\n"), ("capacity", "57\n"), ("status", "Charging\n")] {
+            std::fs::write(bat.join(f), v).unwrap();
+        }
+        let b = system_battery(&read_supplies(&root));
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(b, Some(Battery { percent: 57, charging: true }));
+        assert!(read_supplies(Path::new("/nonexistent/power")).is_empty());
     }
 }

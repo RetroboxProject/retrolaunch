@@ -10,6 +10,7 @@ pub mod audio;
 pub mod bluetooth;
 pub mod display;
 pub mod net;
+pub mod windows;
 
 use std::sync::Arc;
 
@@ -17,6 +18,7 @@ pub use audio::{AudioDevice, AudioState};
 pub use bluetooth::{BtDevice, BtState};
 pub use display::{DisplayState, Mode, Output};
 pub use net::{NetState, WifiNetwork};
+pub use windows::{Window, WindowService};
 
 /// Why a service call failed.
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
@@ -81,12 +83,15 @@ pub enum Domain {
     Bluetooth,
     Audio,
     Display,
+    Windows,
 }
 
 /// What the settings screens can ask the platform to do.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Request {
     NetRefresh,
+    /// Like `NetRefresh`, for the top bar: only the app sees the reply.
+    NetStatus,
     NetScan,
     NetSetWifi(bool),
     NetSetEthernet(bool),
@@ -105,16 +110,21 @@ pub enum Request {
     AudioTest,
     DisplayRefresh,
     DisplayApply { output: String, mode: String },
+    /// Lists the windows of other applications.
+    WinList,
+    WinActivate(Window),
+    WinClose(Window),
 }
 
 impl Request {
     pub fn domain(&self) -> Domain {
         use Request::*;
         match self {
-            NetRefresh | NetScan | NetSetWifi(_) | NetSetEthernet(_) | NetConnect { .. } | NetForget(_) => Domain::Network,
+            NetRefresh | NetStatus | NetScan | NetSetWifi(_) | NetSetEthernet(_) | NetConnect { .. } | NetForget(_) => Domain::Network,
             BtRefresh | BtScan | BtSetPower(_) | BtConnect(_) | BtDisconnect(_) | BtRemove(_) => Domain::Bluetooth,
             AudioRefresh | AudioSetDefault { .. } | AudioSetVolume { .. } | AudioToggleMute { .. } | AudioTest => Domain::Audio,
             DisplayRefresh | DisplayApply { .. } => Domain::Display,
+            WinList | WinActivate(_) | WinClose(_) => Domain::Windows,
         }
     }
 }
@@ -123,10 +133,14 @@ impl Request {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
     Net(NetState),
+    /// Answer to `NetStatus` (`None` when it could not be read).
+    NetStatus(Option<NetState>),
     Wifi(Vec<WifiNetwork>),
     Bt(BtState),
     Audio(AudioState),
     Display(DisplayState),
+    /// Open windows, after a `WinList` (or an activate/close).
+    Windows(Vec<Window>),
     Failed { domain: Domain, message: String },
 }
 
@@ -137,6 +151,7 @@ pub struct Services {
     pub bluetooth: Option<Arc<dyn BluetoothService>>,
     pub audio: Option<Arc<dyn AudioService>>,
     pub display: Option<Arc<dyn DisplayService>>,
+    pub windows: Option<Arc<dyn WindowService>>,
 }
 
 /// Which services exist; copied into the model so menus can hide entries.
@@ -146,6 +161,7 @@ pub struct Capabilities {
     pub bluetooth: bool,
     pub audio: bool,
     pub display: bool,
+    pub windows: bool,
 }
 
 impl Capabilities {
@@ -156,7 +172,7 @@ impl Capabilities {
 
 impl Services {
     pub fn capabilities(&self) -> Capabilities {
-        Capabilities { network: self.network.is_some(), bluetooth: self.bluetooth.is_some(), audio: self.audio.is_some(), display: self.display.is_some() }
+        Capabilities { network: self.network.is_some(), bluetooth: self.bluetooth.is_some(), audio: self.audio.is_some(), display: self.display.is_some(), windows: self.windows.is_some() }
     }
 
     /// Runs a request (blocking) and reads the resulting state back.
@@ -171,9 +187,10 @@ impl Services {
         }
         use Request::*;
         Ok(match req {
-            NetRefresh | NetScan | NetSetWifi(_) | NetSetEthernet(_) | NetConnect { .. } | NetForget(_) => {
+            NetRefresh | NetStatus | NetScan | NetSetWifi(_) | NetSetEthernet(_) | NetConnect { .. } | NetForget(_) => {
                 let n = need(&self.network, "network settings")?;
                 match req {
+                    NetStatus => return Ok(Reply::NetStatus(n.state().ok())),
                     NetScan => return Ok(Reply::Wifi(n.scan()?)),
                     NetSetWifi(on) => n.set_wifi_enabled(on)?,
                     NetSetEthernet(on) => n.set_ethernet_enabled(on)?,
@@ -205,6 +222,15 @@ impl Services {
                     _ => {}
                 }
                 Reply::Audio(a.state()?)
+            }
+            WinList | WinActivate(_) | WinClose(_) => {
+                let w = need(&self.windows, "window management")?;
+                match req {
+                    WinActivate(win) => w.activate(&win)?,
+                    WinClose(win) => w.close(&win)?,
+                    _ => {}
+                }
+                Reply::Windows(w.list()?)
             }
             DisplayRefresh | DisplayApply { .. } => {
                 let d = need(&self.display, "display settings")?;

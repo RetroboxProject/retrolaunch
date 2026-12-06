@@ -1,6 +1,8 @@
 //! Per-platform implementations of the traits in `retrolaunch-core::platform`.
 
 #[cfg(target_os = "linux")]
+mod apps;
+#[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
 pub mod services;
