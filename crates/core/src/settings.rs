@@ -699,8 +699,23 @@ impl Screen {
         }
     }
 
+    /// Is the cursor on the last thing that can be focused (so ↓ goes on to the modal's buttons)?
+    pub fn at_bottom(&self) -> bool {
+        if self.is_card_page() {
+            let (page, _, _) = self.card_layout();
+            page.controls.is_empty() || page.control.is_some_and(|c| c + 1 >= page.controls.len())
+        } else {
+            let rows = self.rows();
+            !rows.iter().skip(self.cursor() + 1).any(|r| r.kind != RowKind::Info)
+        }
+    }
+
     /// Keeps the cursor on a row that does something (after data changes).
     fn settle_cursor(&mut self) {
+        // Card pages keep their own cursor: data refreshes (mute, volume…) never move it.
+        if self.is_card_page() {
+            return;
+        }
         let rows = self.rows();
         let c = self.cursor().min(rows.len().saturating_sub(1));
         let i = if rows.get(c).is_some_and(|r| r.kind != RowKind::Info) { c } else { rows.iter().position(|r| r.kind != RowKind::Info).unwrap_or(c) };
@@ -1491,6 +1506,18 @@ mod tests {
         }
         let Body::Cards(p) = s.body() else { panic!() };
         assert_eq!(p.cards[0].value.as_deref(), Some("0%"));
+    }
+
+    #[test]
+    fn a_refresh_after_muting_keeps_the_focused_card() {
+        let mut s = open(Page::Audio);
+        s.reply(Reply::Audio(audio_state()));
+        s.handle(Button::Right);
+        assert_eq!(s.cursor(), 1);
+        let mut muted = audio_state();
+        muted.sinks[1].muted = true;
+        s.reply(Reply::Audio(muted));
+        assert_eq!(s.cursor(), 1, "the reply to a mute leaves the cursor on its card");
     }
 
     #[test]

@@ -61,6 +61,8 @@ pub struct Ui {
     pub hits: Vec<(Rect, Hit)>,
     /// Index in `hits` where the open modal's own targets start: what lies under a modal can't be hit.
     modal_from: Option<usize>,
+    /// The modal button the pad/keyboard focus is on (copied from the model each frame).
+    footer_focus: Option<usize>,
     /// Whether a click outside the open modal closes it (menus, game menu, features, applications, players).
     backdrop_closes: bool,
     /// Design scale: window height / 720.
@@ -103,9 +105,26 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
     }
 }
 
+/// What is on top of the page: only this one is drawn and takes clicks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    None,
+    Menu,
+    Players,
+    Features,
+    Apps,
+    GameMenu,
+    Settings,
+    Prompt,
+    GameAsk,
+    MsgBox,
+    Launch,
+    Overlay,
+}
+
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], modal_from: None, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
+        Self { theme, hits: vec![], modal_from: None, footer_focus: None, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -125,6 +144,7 @@ impl Ui {
         self.k = (h as f32 / 720.0).clamp(0.6, 3.0);
         let k = self.k;
         self.hits.clear();
+        self.footer_focus = model.footer_focus;
         self.time += dt;
         g.draw_background();
 
@@ -171,7 +191,8 @@ impl Ui {
         if changed {
             self.last_games = model.games.clone();
         }
-        let menu_open = !model.menus.is_empty() && model.settings.is_none();
+        // The opening animation runs once per menu session, not again when a page opened from it closes.
+        let menu_open = !model.menus.is_empty();
         self.menu_t = if menu_open { (self.menu_t + dt / 0.18).min(1.0) } else { 0.0 };
 
         if v.loading {
@@ -233,37 +254,69 @@ impl Ui {
             || model.game_ask.is_some();
         self.modal_from = modal.then_some(self.hits.len());
         self.backdrop_closes = modal
+            && v.overlay.is_none()
+            && v.launching.is_none()
             && model.prompt.is_none()
             && model.features.as_ref().is_none_or(|f| f.edit.is_none());
-        if !model.menus.is_empty() && model.settings.is_none() {
-            self.menu(g, screen, model, v);
-        }
-        if model.players.is_some() {
-            self.players(g, screen, model, v);
-        }
-        if model.features.is_some() {
-            self.features_page(g, screen, model, v, dt);
-        }
-        if model.apps.is_some() {
-            self.apps_card(g, screen, model, v, dt);
-        }
-        if model.game_menu.is_some() {
-            self.game_menu(g, screen, model);
-        }
-        if let Some(p) = &model.prompt {
-            self.keyboard_dialog(g, screen, p.title(), &p.keyboard);
-        }
-        if let Some(name) = v.launching {
-            self.launch_dialog(g, screen, name);
-        }
-        if let Some(b) = &model.msgbox {
-            self.msgbox(g, screen, b);
-        }
-        if let Some(a) = &model.game_ask {
-            self.replace_dialog(g, screen, &a.running, &a.game);
-        }
-        if let Some(s) = &model.settings {
-            self.settings_screen(g, screen, s);
+        // One layer at a time: a submenu or sub-screen hides whatever opened it and only the topmost is
+        // drawn (and hit-tested); the one below comes back when it closes.
+        let top = if v.overlay.is_some() {
+            Layer::Overlay
+        } else if v.launching.is_some() {
+            Layer::Launch
+        } else if model.msgbox.is_some() {
+            Layer::MsgBox
+        } else if model.game_ask.is_some() {
+            Layer::GameAsk
+        } else if model.prompt.is_some() {
+            Layer::Prompt
+        } else if model.settings.is_some() {
+            Layer::Settings
+        } else if model.game_menu.is_some() {
+            Layer::GameMenu
+        } else if model.apps.is_some() {
+            Layer::Apps
+        } else if model.features.is_some() {
+            Layer::Features
+        } else if model.players.is_some() {
+            Layer::Players
+        } else if !model.menus.is_empty() {
+            Layer::Menu
+        } else {
+            Layer::None
+        };
+        match top {
+            Layer::Menu => self.menu(g, screen, model, v),
+            Layer::Players => self.players(g, screen, model, v),
+            Layer::Features => self.features_page(g, screen, model, v, dt),
+            Layer::Apps => self.apps_card(g, screen, model, v, dt),
+            Layer::GameMenu => self.game_menu(g, screen, model),
+            Layer::Prompt => {
+                if let Some(p) = &model.prompt {
+                    self.keyboard_dialog(g, screen, p.title(), &p.keyboard);
+                }
+            }
+            Layer::Launch => {
+                if let Some(name) = v.launching {
+                    self.launch_dialog(g, screen, name);
+                }
+            }
+            Layer::MsgBox => {
+                if let Some(b) = &model.msgbox {
+                    self.msgbox(g, screen, b);
+                }
+            }
+            Layer::GameAsk => {
+                if let Some(a) = &model.game_ask {
+                    self.replace_dialog(g, screen, &a.running, &a.game);
+                }
+            }
+            Layer::Settings => {
+                if let Some(s) = &model.settings {
+                    self.settings_screen(g, screen, s);
+                }
+            }
+            Layer::Overlay | Layer::None => {}
         }
         self.help_bar(g, help_bar, model, v);
         if let Some(o) = v.overlay {
@@ -289,7 +342,11 @@ impl Ui {
     /// A soft highlight over whatever the mouse is on, stronger while the button is down.
     fn pointer_feedback(&mut self, g: &mut Gfx, hover: Option<(crate::geom::Pt, bool)>) {
         let Some((p, down)) = hover else { return };
-        let Some((r, _)) = self.hit_rect_at(p) else { return };
+        let Some((r, hit)) = self.hit_rect_at(p) else { return };
+        // The body of a menu or dialog is not a target.
+        if hit == Hit::Panel {
+            return;
+        }
         // Single keys of the on-screen keyboard and the like are small; huge areas are not targets worth lighting.
         let (w, h) = g.size();
         if r.w * r.h > 0.35 * (w * h) as f32 {

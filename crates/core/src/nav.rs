@@ -472,6 +472,8 @@ pub struct Model {
     /// Variants of the layout being picked, and which layout that is.
     kb_variants: Vec<(String, String)>,
     kb_layout: String,
+    /// The modal button under the keyboard/pad focus (index into `footer_buttons`), if any.
+    pub footer_focus: Option<usize>,
     /// Features page, when open.
     pub features: Option<FeaturesView>,
     /// The scraper menu: its other tabs (the shown one is the features page).
@@ -515,6 +517,7 @@ pub struct Model {
 impl Default for Model {
     fn default() -> Self {
         Self {
+            footer_focus: None,
             keyboard: None,
             kb_variants: Vec::new(),
             kb_layout: String::new(),
@@ -641,6 +644,9 @@ impl Model {
             self.handle_game_menu(b, ctx, &mut fx);
             return fx;
         }
+        if let Some(done) = self.handle_footer(b, ctx) {
+            return done;
+        }
         if self.features.is_some() {
             self.handle_features(b, &mut fx);
         } else if self.settings.is_some() {
@@ -665,8 +671,91 @@ impl Model {
         fx
     }
 
+    /// The buttons under the open modal, in order (the renderer labels them).
+    pub fn footer_buttons(&self) -> Vec<Footer> {
+        if let Some(v) = &self.features {
+            if v.edit.is_some() || v.picker.is_some() || v.calendar.is_some() {
+                return vec![];
+            }
+            return if self.scraper.is_some() {
+                vec![Footer::Back, Footer::Accept]
+            } else if v.meta.is_some() {
+                vec![Footer::Back, Footer::Scrape, Footer::Accept]
+            } else {
+                vec![Footer::Back]
+            };
+        }
+        if let Some(s) = &self.settings {
+            return match (s.dialog.is_some(), s.page()) {
+                (true, _) => vec![],
+                (false, Some(settings::Page::Display)) => vec![Footer::Back, Footer::Accept],
+                _ => vec![Footer::Back],
+            };
+        }
+        if self.players.is_some() {
+            return vec![Footer::Back];
+        }
+        if self.apps.is_none() {
+            if let [m] = self.menus.as_slice() {
+                if m.kind == MenuKind::Main {
+                    return vec![];
+                }
+            }
+            if !self.menus.is_empty() {
+                return vec![Footer::Back];
+            }
+        }
+        vec![]
+    }
+
+    /// ↓ past the last item reaches the modal's buttons; ←/→ choose one, A presses it, ↑ goes back up.
+    /// `Some` when the button was consumed here.
+    fn handle_footer(&mut self, b: Button, ctx: &mut Ctx) -> Option<Vec<Effect>> {
+        let buttons = self.footer_buttons();
+        let Some(i) = self.footer_focus.filter(|_| !buttons.is_empty()) else {
+            self.footer_focus = None;
+            if b == Button::Down && !buttons.is_empty() && self.at_bottom(ctx) {
+                self.footer_focus = Some(0);
+                return Some(vec![]);
+            }
+            return None;
+        };
+        match b {
+            Button::Left => self.footer_focus = Some(i.saturating_sub(1)),
+            Button::Right => self.footer_focus = Some((i + 1).min(buttons.len() - 1)),
+            Button::Up => self.footer_focus = None,
+            Button::Down => {}
+            Button::A => {
+                self.footer_focus = None;
+                return Some(self.pointer(Hit::Footer(*buttons.get(i)?), ctx));
+            }
+            _ => {
+                self.footer_focus = None;
+                return None;
+            }
+        }
+        Some(vec![])
+    }
+
+    /// Is the cursor of the top modal on its last item?
+    fn at_bottom(&self, ctx: &Ctx) -> bool {
+        if let Some(v) = &self.features {
+            return v.at_bottom();
+        }
+        if let Some(s) = &self.settings {
+            return s.at_bottom();
+        }
+        if let Some(p) = &self.players {
+            return cards::grid_target(p.cursor, ctx.pads.len(), PLAYER_COLS, Button::Down).is_none();
+        }
+        let Some(top) = self.menus.last() else { return false };
+        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
+        top.cursor + 1 >= self.menu_items(top.kind, &env).len()
+    }
+
     /// Mouse / touch. Selecting an already selected item activates it.
     pub fn pointer(&mut self, hit: Hit, ctx: &mut Ctx) -> Vec<Effect> {
+        self.footer_focus = None;
         let activate = match hit {
             Hit::Tab(t) => {
                 if self.menus.is_empty() && self.games.is_none() {
@@ -711,7 +800,8 @@ impl Model {
             }
             Hit::Panel => return vec![],
             Hit::Dismiss => {
-                if self.menus.len() == 1 && self.menus[0].kind == MenuKind::Main {
+                let screen_open = self.players.is_some() || self.features.is_some() || self.settings.is_some() || self.apps.is_some() || self.game_menu.is_some();
+                if !screen_open && self.menus.len() == 1 && self.menus[0].kind == MenuKind::Main {
                     self.menus.clear();
                     self.focus = Focus::Content;
                     return vec![];
@@ -1755,16 +1845,14 @@ impl Model {
     fn apply(&mut self, action: MenuAction, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         match action {
             MenuAction::Open(kind) => self.menus.push(MenuState { kind, cursor: 0 }),
+            // Pages opened from a menu sit on top of it: B comes back to that menu.
             MenuAction::OpenFeatures(target) => {
-                self.menus.clear();
                 fx.push(Effect::OpenFeatures(target));
             }
             MenuAction::OpenPlayers => {
-                self.menus.clear();
                 self.players = Some(PlayersView::default());
             }
             MenuAction::OpenScraper => {
-                self.menus.clear();
                 let systems: Vec<(String, String)> = ctx.systems.iter().filter(|s| !s.collection && !crate::scrape::system_ids(s).is_empty()).map(|s| (s.id.clone(), s.fullname.clone())).collect();
                 let (menu, view) = crate::scrapermenu::ScraperMenu::open(&ctx.config.scraper, &systems);
                 self.scraper = Some(menu);
@@ -2185,6 +2273,35 @@ mod tests {
     }
 
     #[test]
+    fn clicking_outside_a_page_opened_from_the_menu_closes_only_the_page() {
+        let mut f = Fx::new();
+        f.press(&[Start, Down, Down, Down, A]); // Controllers
+        assert!(f.model.players.is_some());
+        f.click(Hit::Dismiss);
+        assert!(f.model.players.is_none());
+        assert_eq!(f.model.menus.len(), 1, "back on the menu that opened it");
+    }
+
+    #[test]
+    fn the_buttons_under_a_menu_are_reached_with_down_and_pressed_with_a() {
+        let mut f = Fx::new();
+        f.press(&[Start, Down, Down, A]); // Collections
+        assert_eq!(f.model.menus.len(), 2);
+        let n = 30; // more than the menu has: the last ↓ lands on the button
+        for _ in 0..n {
+            f.press(&[Down]);
+        }
+        assert_eq!(f.model.footer_focus, Some(0), "past the last item the Back button is focused");
+        f.press(&[Up]);
+        assert_eq!(f.model.footer_focus, None);
+        for _ in 0..n {
+            f.press(&[Down]);
+        }
+        f.press(&[A]);
+        assert_eq!(f.model.menus.len(), 1, "A on Back goes back one level");
+    }
+
+    #[test]
     fn clicking_the_menu_body_does_nothing() {
         let mut f = Fx::new();
         f.press(&[Start, Down, Down, A]);
@@ -2548,8 +2665,9 @@ mod players_tests {
         run(&mut m, 6, &[Button::Right, Button::Right, Button::Right, Button::Right]);
         assert_eq!(m.players.unwrap().cursor, 3); // end of the first row
         run(&mut m, 6, &[Button::Down]);
-        assert_eq!(m.players.unwrap().cursor, 3); // no card below slot 3
-        run(&mut m, 6, &[Button::Left, Button::Left, Button::Left, Button::Down]);
+        assert_eq!(m.players.as_ref().unwrap().cursor, 3); // no card below slot 3
+        assert_eq!(m.footer_focus, Some(0), "…so ↓ reaches the Back button");
+        run(&mut m, 6, &[Button::Up, Button::Left, Button::Left, Button::Left, Button::Down]);
         assert_eq!(m.players.unwrap().cursor, 4);
     }
 
@@ -2598,6 +2716,9 @@ mod players_tests {
         let mut m = Model::default();
         run(&mut m, 2, &[Button::Start, Button::Down, Button::Down, Button::Down, Button::A]);
         assert!(m.players.is_some());
-        assert!(m.menus.is_empty());
+        // The page sits on top of the menu: B comes back to it, not out of everything.
+        run(&mut m, 2, &[Button::B]);
+        assert!(m.players.is_none());
+        assert_eq!(m.menus.len(), 1);
     }
 }

@@ -143,16 +143,25 @@ impl Ui {
         let n = buttons.len() as f32;
         // The buttons belong to the card: it grows to hold them.
         let radius = self.theme.metrics.radius_card * k;
-        let ext = Rect::new(panel.x, panel.bottom() - 2.0 * radius, panel.w, 2.0 * radius + FOOTER_H * k - 4.0 * k);
-        g.fill_rrect(ext, radius, Color { a: 255, ..c.surface });
-        self.hits.push((Rect::new(panel.x, panel.y, panel.w, panel.h + FOOTER_H * k - 4.0 * k), Hit::Panel));
+        let body = Color { a: 255, ..c.surface };
+        // A square strip over the panel's rounded bottom corners, then the extension below it.
+        g.fill_rrect(Rect::new(panel.x, panel.bottom() - radius, panel.w, radius), 0.0, body);
+        let ext = Rect::new(panel.x, panel.bottom() - radius, panel.w, radius + FOOTER_H * k - 4.0 * k);
+        g.fill_rrect(ext, radius, body);
+        // The panel itself already takes clicks; this takes the strip under it (drawn after the rows, so it must not cover them).
+        self.hits.push((Rect::new(panel.x, panel.bottom(), panel.w, FOOTER_H * k - 4.0 * k), Hit::Panel));
         let mut x = panel.center().x - (n * bw + (n - 1.0) * gap) / 2.0;
-        for (label, which) in buttons {
+        for (i, (label, which)) in buttons.iter().enumerate() {
             let r = Rect::new(x, panel.bottom() + 12.0 * k, bw, 40.0 * k);
             x += bw + gap;
             let primary = *which == Footer::Accept;
-            g.fill_rrect(r, r.h / 2.0, if primary { c.accent } else { c.text_dim.with_alpha_mul(0.18) });
-            g.text_fit(label, FontId::Bold, 17.0 * k, if primary { c.accent_text } else { c.text }, r.shrink_xy(10.0 * k, 0.0), 0.5);
+            let focused = self.footer_focus == Some(i);
+            let filled = primary || focused;
+            g.fill_rrect(r, r.h / 2.0, if filled { c.accent } else { c.text_dim.with_alpha_mul(0.18) });
+            if focused && primary {
+                g.stroke_rrect(r.expand(3.0 * k), r.h / 2.0 + 3.0 * k, 3.0 * k, c.text);
+            }
+            g.text_fit(label, FontId::Bold, 17.0 * k, if filled { c.accent_text } else { c.text }, r.shrink_xy(10.0 * k, 0.0), 0.5);
             self.hits.push((r, Hit::Footer(*which)));
         }
     }

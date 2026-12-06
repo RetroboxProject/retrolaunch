@@ -9,6 +9,8 @@ pub enum Step {
     Press(Button),
     Release(Button),
     Shot(String),
+    /// Mouse click (`true`: right button) at window coordinates.
+    Click(f32, f32, bool),
     /// Pause for this many seconds (slow service calls).
     Wait(f32),
     Quit,
@@ -30,6 +32,7 @@ pub enum Out {
     Press(Button),
     Release(Button),
     Shot(String),
+    Click(f32, f32, bool),
     Quit,
 }
 
@@ -45,6 +48,11 @@ impl Script {
                     w.parse().ok().map(Step::Wait).into_iter().collect::<Vec<_>>()
                 } else if let Some(p) = t.strip_prefix("shot=") {
                     vec![Step::Shot(p.to_string())]
+                } else if let Some((x, y, right)) = t.strip_prefix("click=").map(|c| (c, false)).or_else(|| t.strip_prefix("rclick=").map(|c| (c, true))).and_then(|(c, r)| {
+                    let (x, y) = c.split_once(':')?;
+                    Some((x.parse().ok()?, y.parse().ok()?, r))
+                }) {
+                    vec![Step::Click(x, y, right)]
                 } else if t == "quit" {
                     vec![Step::Quit]
                 } else if let Some(b) = t.strip_prefix("hold=").and_then(parse_button) {
@@ -73,6 +81,10 @@ impl Script {
             Step::Wait(secs) => {
                 self.next_at = Instant::now() + Duration::from_secs_f32(secs);
                 None
+            }
+            Step::Click(x, y, right) => {
+                self.next_at = Instant::now() + Duration::from_millis(400);
+                Some(Out::Click(x, y, right))
             }
             Step::Shot(p) => {
                 self.next_at = Instant::now() + Duration::from_millis(400);

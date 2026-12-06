@@ -163,7 +163,7 @@ impl Ui {
                 continue;
             }
             let rect = Rect::new(panel.x + 14.0 * k, rect_y, panel.w - 28.0 * k, row_h - 4.0 * k);
-            let sel = i == top.cursor;
+            let sel = i == top.cursor && self.footer_focus.is_none();
             if sel {
                 g.fill_rrect(rect, self.theme.metrics.radius_row * k, c.accent);
             }

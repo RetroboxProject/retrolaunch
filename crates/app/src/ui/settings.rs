@@ -14,8 +14,6 @@ use retrolaunch_theme::Color;
 impl Ui {
     pub(super) fn settings_screen(&mut self, g: &mut Gfx, screen: Rect, s: &Screen) {
         let (k, c) = (self.k, self.theme.colors.clone());
-        // Nothing underneath may be clicked while this is open.
-        self.hits.clear();
         if let Body::Cards(page) = s.body() {
             self.card_page(g, screen, s, &page);
             self.settings_dialogs(g, screen, s);
@@ -44,7 +42,7 @@ impl Ui {
         }
         for (n, row) in rows.iter().enumerate().skip(first).take(shown) {
             let rect = Rect::new(panel.x + 14.0 * k, panel.y + head + (n - first) as f32 * row_h, panel.w - 28.0 * k, row_h - 4.0 * k);
-            self.setting_row(g, rect, row, n == cursor);
+            self.setting_row(g, rect, row, n == cursor && self.footer_focus.is_none());
             self.hits.push((rect, Hit::Setting(n)));
         }
         if rows.len() > shown {
@@ -105,7 +103,7 @@ impl Ui {
             }
             spec.dim = card.dim;
             spec.focused = i == page.cursor;
-            spec.soft = !on_cards;
+            spec.soft = !on_cards || self.footer_focus.is_some();
             self.draw_card(g, r, &spec);
             self.hits.push((r, Hit::Card(i)));
         }
@@ -121,7 +119,7 @@ impl Ui {
                 },
             };
             let rect = Rect::new(panel.x + 24.0 * k, y, panel.w - 48.0 * k, ctrl_h - 4.0 * k);
-            self.setting_row(g, rect, &row, page.control == Some(i));
+            self.setting_row(g, rect, &row, page.control == Some(i) && self.footer_focus.is_none());
             self.hits.push((rect, Hit::Control(i)));
             y += ctrl_h;
         }

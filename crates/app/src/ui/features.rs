@@ -66,7 +66,7 @@ impl Ui {
             Item { label: &row.feature.name, image: None, starred: false, value, toggle: sw.map(|s| s.unwrap_or(false)), chevron: row.submenu.is_some() }
         };
         let items = Items { len: vis.len(), icons: false, get: &get };
-        let cursor = if view.edit.is_some() { usize::MAX } else { vis.iter().position(|i| *i == view.cursor).unwrap_or(0) };
+        let cursor = if view.edit.is_some() || self.footer_focus.is_some() { usize::MAX } else { vis.iter().position(|i| *i == view.cursor).unwrap_or(0) };
         let mut scroll = self.features_scroll;
         let rows_of = vis.clone();
         self.item_list(g, area, &items, Focus { cursor, scroll: &mut scroll, dt }, |p| Hit::Feature(rows_of[p]));

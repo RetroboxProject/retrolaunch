@@ -33,7 +33,7 @@ impl Ui {
         for (i, p) in v.pads.iter().enumerate() {
             let mut r = slot(i);
             self.hits.push((r, Hit::Player(i)));
-            let selected = pv.cursor == i;
+            let selected = pv.cursor == i && self.footer_focus.is_none();
             let dragged = v.drag.filter(|(from, _)| *from == i);
             let grabbed = (selected && pv.grabbed) || dragged.is_some();
             let status = match p.status {

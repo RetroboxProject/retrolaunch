@@ -1336,6 +1336,16 @@ pub fn run() -> Result<(), String> {
                 Some(crate::devhook::Out::Press(b)) => inputs.push(Input::Button(b)),
                 Some(crate::devhook::Out::Release(b)) => inputs.push(Input::Release(b)),
                 Some(crate::devhook::Out::Shot(p)) => gfx.screenshot(&p),
+                Some(crate::devhook::Out::Click(x, y, right)) => {
+                    let p = crate::geom::pt(x, y);
+                    inputs.push(Input::Hover(Some(p)));
+                    if right {
+                        inputs.push(Input::Button(Button::B));
+                    } else {
+                        inputs.push(Input::Click(p));
+                        inputs.push(Input::PointerUp(p));
+                    }
+                }
                 Some(crate::devhook::Out::Quit) => break 'main,
                 None => {}
             }

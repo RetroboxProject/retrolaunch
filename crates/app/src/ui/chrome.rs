@@ -180,6 +180,9 @@ pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
     if let Some(m) = &model.game_menu {
         return vec![("A", "Choose"), ("B", if m.parent.is_some() { "Back" } else { "Close" })];
     }
+    if model.footer_focus.is_some() {
+        return vec![("< >", "Choose"), ("A", "Press"), ("^", "Up")];
+    }
     if let Some(f) = &model.features {
         if f.edit.is_some() {
             return vec![("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Start", "OK"), ("B", "Cancel")];

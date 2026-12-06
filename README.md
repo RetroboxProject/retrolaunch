@@ -23,7 +23,7 @@ configurable in `~/.config/retrolaunch/config.toml`).
 
 UI behaviour: only the d-pad/arrows (and the on-screen keyboard) repeat while held; A, Enter, Start
 and clicks act once per press. Every modal has buttons under it (Back/Cancel, Save/Accept) that work
-with the mouse too. The dock exists only on the Dashboard (Applications on the left, the Start menu, Power); menus pop in from
+with the mouse too, and with the d-pad: ↓ past the last item focuses them, ←/→ choose, A presses, ↑ goes back up. The dock exists only on the Dashboard (Applications on the left, the Start menu, Power); menus pop in from
 their centre, Dashboard ↔ systems slide and system list ↔ game list fade. Messages go through
 `retrolaunch_core::notify` (stacked notices with optional progress), ready for downloads or
 background-music announcements.
@@ -281,4 +281,4 @@ scripts/clippy.sh           # clippy with -D warnings (uses rustup's rustc; see 
 cargo test -p retrolaunch-platform -- --ignored --nocapture   # read-only look at the real system
 ```
 
-`RL_SCRIPT` also accepts `wait=SECONDS` for slow steps (e.g. a Wi-Fi scan).
+`RL_SCRIPT` also accepts `wait=SECONDS` for slow steps (e.g. a Wi-Fi scan) and `click=X:Y` (left click at window coordinates).
