@@ -4,9 +4,25 @@
 use super::Ui;
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx};
-use retrolaunch_core::gamemenu::Row;
+use crate::svg::Svg;
+use retrolaunch_core::gamemenu::{GameAction, Row};
 use retrolaunch_core::nav::{Hit, Model};
 use retrolaunch_theme::Color;
+
+fn icon_of(a: &GameAction) -> Option<Svg> {
+    Some(match a {
+        GameAction::ViewManual | GameAction::ViewMagazine | GameAction::ViewMap | GameAction::ViewMedia => Svg::BookOpen,
+        GameAction::ViewVideo => Svg::Play,
+        GameAction::Launch => Svg::Disc,
+        GameAction::FindSimilar => Svg::History,
+        GameAction::DeleteGame => Svg::Delete,
+        GameAction::ToggleFavorite => Svg::Trophy,
+        GameAction::ToggleCollection(_) | GameAction::AddToCustom => Svg::Save,
+        GameAction::Scrape => Svg::Download,
+        GameAction::Advanced => Svg::Settings,
+        GameAction::EditMetadata => Svg::Keyboard,
+    })
+}
 
 impl Ui {
     pub(super) fn game_menu(&mut self, g: &mut Gfx, screen: Rect, model: &Model) {
@@ -58,8 +74,13 @@ impl Ui {
                         g.fill_rrect(r, self.theme.metrics.radius_row * k, c.accent);
                     }
                     let fg = if selected { c.accent_text } else { c.text };
-                    let label = g.ellipsize(&e.label, FontId::Regular, 17.0 * k, r.w - 28.0 * k);
-                    g.text_anchored(&label, FontId::Regular, 17.0 * k, fg, pt(r.x + 14.0 * k, r.center().y), 0.0, 0.5);
+                    let mut text_x = r.x + 14.0 * k;
+                    if let Some(icon) = icon_of(&e.action) {
+                        g.svg(icon, Rect::from_center(pt(text_x + 10.0 * k, r.center().y), 22.0 * k, 22.0 * k), fg);
+                        text_x += 34.0 * k;
+                    }
+                    let label = g.ellipsize(&e.label, FontId::Regular, 17.0 * k, r.right() - text_x - 14.0 * k);
+                    g.text_anchored(&label, FontId::Regular, 17.0 * k, fg, pt(text_x, r.center().y), 0.0, 0.5);
                     if let Some(n) = n {
                         self.hits.push((r.intersect(&area), Hit::GameEntry(n)));
                     }

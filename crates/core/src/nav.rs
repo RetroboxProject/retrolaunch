@@ -15,10 +15,11 @@ use crate::collections;
 use crate::dashboard::{self, TileKind};
 use crate::gamemenu::{self, GameAction, GameFacts, GameMenu};
 use crate::games::{self, GameSort};
-use crate::launch;
 use crate::scanner::{sort_systems, Owner};
 use crate::services::{Capabilities, Reply, Request};
 use crate::settings::{self, Page};
+use crate::metaedit;
+use crate::msgbox::{self, MsgBox};
 use crate::sysconfig::Flag;
 use crate::vkeyboard::{self, Keyboard};
 use crate::{AppsStyle, Button, Config, PowerAction, SortKey, System, ViewStyle};
@@ -77,16 +78,22 @@ pub enum MenuKind {
     Letters,
     /// Other gamelist filters (favorites, genre, players).
     FilterOther,
-    /// Ask before deleting the open custom collection.
-    ConfirmDelete,
-    /// Emulator and features of the game under the cursor.
-    AdvancedGame,
-    /// Emulator and features of the system under the cursor.
-    AdvancedSystem,
+    /// The values of a setting, to pick one.
+    Choice(ChoiceKind),
     /// Show or hide each automatic collection.
     AutoCollections,
     /// Show or hide each custom collection.
     CustomCollections,
+}
+
+/// A setting whose values are picked from a list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChoiceKind {
+    Sort,
+    ViewStyle,
+    Genre,
+    Players,
+    Theme,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -114,13 +121,16 @@ pub enum MenuAction {
     NewCollection,
     /// Delete the custom collection being browsed (after asking).
     DeleteCollection,
-    DeleteCollectionConfirmed,
     TypeFilter,
     ResetFilters,
     ToggleFilterFavorites,
     CycleFilterGenre,
     CycleFilterPlayers,
     JumpTo(char),
+    /// Open the list of values of a setting.
+    OpenChoice(ChoiceKind),
+    /// Choose the n-th value of a setting.
+    Pick(ChoiceKind, usize),
     /// Take the current game out of the custom list being browsed.
     RemoveFromList,
     Back,
@@ -137,10 +147,20 @@ pub enum MenuAction {
     SetSystemSort(SortKey),
     ToggleRetrobox,
     OpenSettings(Page),
-    /// Cycle the emulator/core override (per game or per whole system).
-    CycleEmulator { per_game: bool },
     Power(PowerAction),
     Nothing,
+}
+
+impl ChoiceKind {
+    pub fn title(self) -> &'static str {
+        match self {
+            ChoiceKind::Sort => "SORT GAMES BY",
+            ChoiceKind::ViewStyle => "GAMELIST VIEW STYLE",
+            ChoiceKind::Genre => "GENRE",
+            ChoiceKind::Players => "PLAYERS",
+            ChoiceKind::Theme => "THEME",
+        }
+    }
 }
 
 fn yes_no(b: bool) -> &'static str {
@@ -149,6 +169,10 @@ fn yes_no(b: bool) -> &'static str {
     } else {
         "No"
     }
+}
+
+fn sort_label(sort: GameSort, descending: bool) -> String {
+    format!("{}, {}", sort.label(), if descending { "descending" } else { "ascending" })
 }
 
 fn on_off(b: bool) -> &'static str {
@@ -169,16 +193,22 @@ pub struct MenuItem {
     pub section: Option<&'static str>,
     /// Opens a submenu (drawn with a `>` instead of `< value >`).
     pub submenu: bool,
+    /// A on the row opens the list of its values (←/→ still step through them).
+    pub choice: Option<ChoiceKind>,
 }
 
 impl MenuItem {
     fn new(label: impl Into<String>, action: MenuAction) -> Self {
         let submenu = matches!(action, MenuAction::Open(_));
-        Self { label: label.into(), value: None, action, section: None, submenu }
+        Self { label: label.into(), value: None, action, section: None, submenu, choice: None }
     }
     fn with(label: impl Into<String>, value: impl Into<String>, action: MenuAction) -> Self {
         let submenu = matches!(action, MenuAction::Open(_));
-        Self { label: label.into(), value: Some(value.into()), action, section: None, submenu }
+        Self { label: label.into(), value: Some(value.into()), action, section: None, submenu, choice: None }
+    }
+    fn picks(mut self, kind: ChoiceKind) -> Self {
+        self.choice = Some(kind);
+        self
     }
     fn under(mut self, section: &'static str) -> Self {
         self.section = Some(section);
@@ -199,6 +229,7 @@ pub struct GamesView {
     pub cursor: usize,
     pub sort: GameSort,
     pub favorites_first: bool,
+    pub descending: bool,
     pub filter: games::Filter,
     pub order: Vec<usize>,
 }
@@ -207,7 +238,7 @@ impl GamesView {
     /// Recomputes `order`, keeping the cursor on the same game when it is still listed.
     pub fn reorder(&mut self, sys: &System) {
         let keep = self.order.get(self.cursor).copied();
-        self.order = games::order(sys, self.sort, self.favorites_first, &self.filter);
+        self.order = games::order(sys, self.sort, self.favorites_first, self.descending, &self.filter);
         self.cursor = keep.and_then(|g| self.order.iter().position(|&i| i == g)).unwrap_or(0).min(self.order.len().saturating_sub(1));
     }
 }
@@ -234,6 +265,8 @@ pub enum Hit {
     KeyboardConfig,
     /// Key `(row, col)` of the on-screen keyboard.
     Key(usize, usize),
+    /// Button of the message box.
+    MsgButton(usize),
     /// Row of the features page.
     Feature(usize),
     /// Application in the Applications card.
@@ -267,6 +300,8 @@ pub enum Effect {
     CreateCollection(String),
     /// Delete a custom collection and its file.
     DeleteCollection(String),
+    /// Write edited metadata of a game to its gamelist (`None` removes the element).
+    SaveMetadata { rom: std::path::PathBuf, changes: Vec<(String, Option<String>)> },
     /// Write the favorite flag of a game to its `gamelist.xml`.
     SetFavorite { path: std::path::PathBuf, favorite: bool },
     /// The user agreed to close the open application and start this game.
@@ -291,6 +326,7 @@ pub struct Place {
     pub game: Option<std::path::PathBuf>,
     pub sort: GameSort,
     pub favorites_first: bool,
+    pub descending: bool,
     pub filter: games::Filter,
 }
 
@@ -407,6 +443,8 @@ pub struct Model {
     pub game_ask: Option<GameAsk>,
     /// Name being typed with the on-screen keyboard.
     pub prompt: Option<Prompt>,
+    /// A message with buttons, on top of everything.
+    pub msgbox: Option<MsgBox<Effect>>,
     /// The menu opened by holding A on a game.
     pub game_menu: Option<GameMenu>,
     /// The custom collections that exist (the app keeps this current).
@@ -449,6 +487,7 @@ impl Default for Model {
             features_available: false,
             game_ask: None,
             prompt: None,
+            msgbox: None,
             game_menu: None,
             lists: collections::Lists::default(),
             apps: None,
@@ -481,12 +520,12 @@ impl Model {
         let v = self.games.as_ref()?;
         let sys = systems.get(v.system)?;
         let game = v.order.get(v.cursor).and_then(|&i| sys.games.get(i)).map(|g| g.path.clone());
-        Some(Place { system_id: sys.id.clone(), game, sort: v.sort, favorites_first: v.favorites_first, filter: v.filter.clone() })
+        Some(Place { system_id: sys.id.clone(), game, sort: v.sort, favorites_first: v.favorites_first, descending: v.descending, filter: v.filter.clone() })
     }
 
     /// Nothing is open on top of the lists (no menu, settings, players, apps or features page).
     pub fn is_idle(&self) -> bool {
-        self.menus.is_empty() && self.prompt.is_none() && self.settings.is_none() && self.players.is_none() && self.apps.is_none() && self.features.is_none()
+        self.menus.is_empty() && self.prompt.is_none() && self.msgbox.is_none() && self.settings.is_none() && self.players.is_none() && self.apps.is_none() && self.features.is_none()
     }
 
     /// After a refresh: back to the same system and game when they still exist
@@ -501,9 +540,9 @@ impl Model {
         }
         let Some(p) = place else { return };
         let Some(system) = systems.iter().position(|s| s.id == p.system_id) else { return };
-        let order = games::order(&systems[system], p.sort, p.favorites_first, &p.filter);
+        let order = games::order(&systems[system], p.sort, p.favorites_first, p.descending, &p.filter);
         let cursor = p.game.and_then(|path| order.iter().position(|&i| systems[system].games[i].path == path)).unwrap_or(0);
-        self.games = Some(GamesView { system, system_id: p.system_id, cursor, sort: p.sort, favorites_first: p.favorites_first, filter: p.filter, order });
+        self.games = Some(GamesView { system, system_id: p.system_id, cursor, sort: p.sort, favorites_first: p.favorites_first, descending: p.descending, filter: p.filter, order });
     }
 
     fn systems_id_at(&self, systems: &[System]) -> Option<String> {
@@ -537,6 +576,13 @@ impl Model {
                 Button::A => fx.push(Effect::ReplaceForGame { system: ask.system, game: ask.index }),
                 Button::B => {}
                 _ => self.game_ask = Some(ask),
+            }
+            return fx;
+        }
+        if let Some(m) = self.msgbox.as_mut() {
+            if let msgbox::Outcome::Close(effects) = m.handle(b) {
+                self.msgbox = None;
+                fx = effects;
             }
             return fx;
         }
@@ -656,6 +702,15 @@ impl Model {
             Hit::KeyboardConfig => {
                 self.players = None;
                 return vec![Effect::ConfigureKeyboard];
+            }
+            Hit::MsgButton(i) => {
+                if let Some(m) = self.msgbox.as_mut() {
+                    if let msgbox::Outcome::Close(effects) = m.click(i) {
+                        self.msgbox = None;
+                        return effects;
+                    }
+                }
+                return vec![];
             }
             Hit::Key(row, col) if self.prompt.is_some() => {
                 let mut fx = Vec::new();
@@ -780,8 +835,28 @@ impl Model {
     fn features_outcome(&mut self, out: featuresview::Outcome, fx: &mut Vec<Effect>) {
         match out {
             featuresview::Outcome::Nothing => {}
+            // A metadata page holds its changes until it is saved.
+            featuresview::Outcome::Set { .. } if self.features.as_ref().is_some_and(|v| v.meta.is_some()) => {}
             featuresview::Outcome::Set { scope, key, value } => fx.push(Effect::SetFeature { scope, key, value }),
-            featuresview::Outcome::Close => self.features = None,
+            featuresview::Outcome::Save => {
+                if let Some(v) = self.features.take() {
+                    let changes = v.changes();
+                    if let (Some(meta), false) = (v.meta, changes.is_empty()) {
+                        fx.push(Effect::SaveMetadata { rom: meta.rom, changes });
+                    }
+                }
+            }
+            featuresview::Outcome::Close => {
+                let Some(v) = self.features.take() else { return };
+                let changes = v.changes();
+                if let (Some(meta), false) = (v.meta, changes.is_empty()) {
+                    self.msgbox = Some(
+                        MsgBox::new(msgbox::MsgIcon::Question, "SAVE CHANGES?")
+                            .button("YES", vec![Effect::SaveMetadata { rom: meta.rom, changes }])
+                            .button("NO", Vec::new()),
+                    );
+                }
+            }
         }
     }
 
@@ -922,7 +997,7 @@ impl Model {
 
     fn enter_system(&mut self, idx: usize, systems: &[System]) {
         let Some(sys) = systems.get(idx) else { return };
-        let (sort, fav) = self.games.as_ref().map_or((GameSort::Name, true), |g| (g.sort, g.favorites_first));
+        let (sort, fav, desc) = self.games.as_ref().map_or((GameSort::Name, true, false), |g| (g.sort, g.favorites_first, g.descending));
         self.system_cursor = idx;
         self.games = Some(GamesView {
             system: idx,
@@ -930,8 +1005,9 @@ impl Model {
             cursor: 0,
             sort,
             favorites_first: fav,
+            descending: desc,
             filter: games::Filter::default(),
-            order: games::order(sys, sort, fav, &games::Filter::default()),
+            order: games::order(sys, sort, fav, desc, &games::Filter::default()),
         });
     }
 
@@ -1010,6 +1086,7 @@ impl Model {
             && self.apps.is_none()
             && self.game_ask.is_none()
             && self.prompt.is_none()
+            && self.msgbox.is_none()
     }
 
     /// `b` was held long enough on the game list: A opens the game menu, X toggles the
@@ -1048,7 +1125,7 @@ impl Model {
             }
         }
         let sys = &ctx.systems[sys_idx];
-        view.order = games::order(sys, view.sort, view.favorites_first, &view.filter);
+        view.order = games::order(sys, view.sort, view.favorites_first, view.descending, &view.filter);
         view.cursor = view.order.iter().position(|&i| i == g).unwrap_or(0);
         fx.push(Effect::SetFavorite { path, favorite: fav });
     }
@@ -1140,9 +1217,23 @@ impl Model {
             }
             GameAction::Advanced => {
                 self.game_menu = None;
-                self.menus.push(MenuState { kind: MenuKind::AdvancedGame, cursor: 0 });
+                fx.push(Effect::OpenFeatures(FeatureTarget::Game { system, game: index }));
             }
-            GameAction::FindSimilar | GameAction::DeleteGame | GameAction::Scrape | GameAction::EditMetadata | GameAction::ViewVideo | GameAction::ViewMedia => {
+            GameAction::EditMetadata => {
+                let edited = ctx.systems.get(system).and_then(|s| s.games.get(index)).map(metaedit::editor);
+                self.game_menu = None;
+                self.features = edited;
+            }
+            GameAction::FindSimilar => {
+                self.game_menu = None;
+                let name = ctx.systems.get(system).and_then(|s| s.games.get(index)).map(|g| g.name.clone()).unwrap_or_default();
+                // As EmulationStation: the "all games" collection filtered by the name; without it, this list.
+                if let Some(all) = ctx.systems.iter().position(|s| s.id == "auto-all") {
+                    self.enter_system(all, ctx.systems);
+                }
+                self.edit_filter(ctx, |f| *f = games::Filter { text: name, ..games::Filter::default() });
+            }
+            GameAction::DeleteGame | GameAction::Scrape | GameAction::ViewVideo | GameAction::ViewMedia => {
                 fx.push(Effect::Toast("NOT AVAILABLE YET".into()));
             }
         }
@@ -1156,9 +1247,7 @@ impl Model {
             MenuKind::StartSystem => "START ON SYSTEM".into(),
             MenuKind::Letters => "JUMP TO LETTER".into(),
             MenuKind::FilterOther => "OTHER FILTERS".into(),
-            MenuKind::ConfirmDelete => "DELETE COLLECTION?".into(),
-            MenuKind::AdvancedGame => "ADVANCED GAME OPTIONS".into(),
-            MenuKind::AdvancedSystem => "ADVANCED SYSTEM OPTIONS".into(),
+            MenuKind::Choice(k) => k.title().into(),
             MenuKind::Main => "MAIN MENU".into(),
             MenuKind::GameOptions => "OPTIONS".into(),
             MenuKind::Settings => "SETTINGS".into(),
@@ -1188,7 +1277,7 @@ impl Model {
             }
             MenuKind::Settings => {
                 let theme_name = env.themes.iter().find(|t| t.id == config.theme).map_or(config.theme.as_str(), |t| t.name.as_str());
-                let mut v = vec![MenuItem::with("Theme", theme_name, CycleTheme)];
+                let mut v = vec![MenuItem::with("Theme", theme_name, CycleTheme).picks(ChoiceKind::Theme)];
                 v.push(MenuItem::with(
                     "Default view style",
                     config.gamelist_view.label(),
@@ -1220,7 +1309,7 @@ impl Model {
                 v.push(MenuItem::new("Other filters", Open(MenuKind::FilterOther)));
                 v.push(MenuItem::new("Select random game", RandomGame));
                 v.push(MenuItem::new("Jump to letter", Open(MenuKind::Letters)));
-                v.push(MenuItem::with("Sort games by", g.map_or("", |g| g.sort.label()), CycleGameSort));
+                v.push(MenuItem::with("Sort games by", g.map_or(String::new(), |g| sort_label(g.sort, g.descending)), CycleGameSort).picks(ChoiceKind::Sort));
                 v.push(MenuItem::with("Favorites first", yes_no(g.is_none_or(|g| g.favorites_first)), ToggleFavoritesFirst));
                 if let Some(first) = v.first_mut().filter(|f| f.section.is_none()) {
                     first.section = Some("NAVIGATION");
@@ -1234,6 +1323,7 @@ impl Model {
                         g.map_or(config.gamelist_view, |g| Model::view_style(config, &g.system_id)).label(),
                         CycleViewStyle,
                     )
+                    .picks(ChoiceKind::ViewStyle)
                     .under("VIEW OPTIONS"),
                 );
                 let mut options = Vec::new();
@@ -1244,8 +1334,10 @@ impl Model {
                         options.push(MenuItem::new("Add to collection...", Open(MenuKind::AddToList)));
                     }
                 }
-                if !self.advanced_system(env).is_empty() {
-                    options.push(MenuItem::new("Advanced system options", Open(MenuKind::AdvancedSystem)));
+                if let (Some(view), true) = (g, self.features_available || env.retrobox) {
+                    if env.systems.get(view.system).is_some_and(|s| !s.collection) {
+                        options.push(MenuItem::new("Advanced system options", OpenFeatures(FeatureTarget::System(view.system))));
+                    }
                 }
                 if let Some(first) = options.first_mut() {
                     first.section = Some("OPTIONS");
@@ -1253,20 +1345,7 @@ impl Model {
                 v.extend(options);
                 v
             }
-            MenuKind::AdvancedSystem => self.advanced_system(env),
-            MenuKind::AdvancedGame => {
-                let mut v = Vec::new();
-                if let Some((sys, rom)) = self.emulator_context(env) {
-                    let current = env.config.systems.emulators.get(&launch::game_key(sys.id, rom)).cloned().unwrap_or_else(|| "Default".into());
-                    v.push(MenuItem::with("Emulator", current, CycleEmulator { per_game: true }));
-                }
-                if let (true, Some(view)) = (self.features_available, self.games.as_ref()) {
-                    if let Some(&game) = view.order.get(view.cursor) {
-                        v.push(MenuItem::new("Features", OpenFeatures(FeatureTarget::Game { system: view.system, game })));
-                    }
-                }
-                v
-            }
+            MenuKind::Choice(kind) => self.choices(kind, env).0.into_iter().enumerate().map(|(i, l)| MenuItem::new(l, Pick(kind, i))).collect(),
             MenuKind::Letters => {
                 let letters = self.letters(env.systems);
                 if letters.is_empty() {
@@ -1279,11 +1358,10 @@ impl Model {
                 let f = self.games.as_ref().map(|g| g.filter.clone()).unwrap_or_default();
                 vec![
                     MenuItem::with("Favorites only", yes_no(f.favorites_only), ToggleFilterFavorites),
-                    MenuItem::with("Genre", f.genre.unwrap_or_else(|| "All".into()), CycleFilterGenre),
-                    MenuItem::with("Players", f.players.unwrap_or_else(|| "All".into()), CycleFilterPlayers),
+                    MenuItem::with("Genre", f.genre.unwrap_or_else(|| "All".into()), CycleFilterGenre).picks(ChoiceKind::Genre),
+                    MenuItem::with("Players", f.players.unwrap_or_else(|| "All".into()), CycleFilterPlayers).picks(ChoiceKind::Players),
                 ]
             }
-            MenuKind::ConfirmDelete => vec![MenuItem::new("Yes, delete it", DeleteCollectionConfirmed), MenuItem::new("Cancel", Back)],
             MenuKind::SystemSort => SortKey::ALL
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
@@ -1369,25 +1447,28 @@ impl Model {
         }
     }
 
-    /// System and ROM whose emulator can be chosen (Retrobox integration, system with emulators).
-    fn emulator_context<'s>(&self, env: &MenuEnv<'s>) -> Option<(Owner<'s>, &'s std::path::Path)> {
-        let (sys, rom) = env.retrobox.then(|| self.current_rom(env.systems)).flatten()?;
-        sys.def.is_some_and(|d| !d.emulators.is_empty()).then_some((sys, rom))
-    }
-
-    /// Rows of "advanced system options": the emulator of the system and its features.
-    fn advanced_system(&self, env: &MenuEnv) -> Vec<MenuItem> {
-        let mut v = Vec::new();
-        if let Some((sys, _)) = self.emulator_context(env) {
-            let current = env.config.systems.emulators.get(sys.id).cloned().unwrap_or_else(|| "Default".into());
-            v.push(MenuItem::with("Emulator", current, MenuAction::CycleEmulator { per_game: false }));
-        }
-        if let (true, Some(view)) = (self.features_available, self.games.as_ref()) {
-            if env.systems.get(view.system).is_some_and(|s| !s.collection) {
-                v.push(MenuItem::new("Features", MenuAction::OpenFeatures(FeatureTarget::System(view.system))));
+    /// The values of a setting and the index of the current one.
+    pub fn choices(&self, kind: ChoiceKind, env: &MenuEnv) -> (Vec<String>, usize) {
+        let games = self.games.as_ref();
+        let sys = games.and_then(|v| env.systems.get(v.system));
+        match kind {
+            ChoiceKind::Sort => {
+                let labels = GameSort::ALL.iter().flat_map(|s| [sort_label(*s, false), sort_label(*s, true)]).collect();
+                let at = games.map_or(0, |g| GameSort::ALL.iter().position(|s| *s == g.sort).unwrap_or(0) * 2 + usize::from(g.descending));
+                (labels, at)
             }
+            ChoiceKind::ViewStyle => {
+                let current = games.map_or(env.config.gamelist_view, |g| Model::view_style(env.config, &g.system_id));
+                (ViewStyle::ALL.iter().map(|s| s.label().to_string()).collect(), ViewStyle::ALL.iter().position(|s| *s == current).unwrap_or(0))
+            }
+            ChoiceKind::Genre | ChoiceKind::Players => {
+                let values = sys.map(|s| if kind == ChoiceKind::Genre { games::values(s, |m| m.genre.as_ref()) } else { games::values(s, |m| m.players.as_ref()) }).unwrap_or_default();
+                let current = games.and_then(|g| if kind == ChoiceKind::Genre { g.filter.genre.clone() } else { g.filter.players.clone() });
+                let at = current.and_then(|c| values.iter().position(|v| *v == c)).map_or(0, |p| p + 1);
+                (std::iter::once("All".to_string()).chain(values).collect(), at)
+            }
+            ChoiceKind::Theme => (env.themes.iter().map(|t| t.name.clone()).collect(), env.themes.iter().position(|t| t.id == env.config.theme).unwrap_or(0)),
         }
-        v
     }
 
     /// Initials present in the game list, in list order.
@@ -1422,7 +1503,10 @@ impl Model {
                 if b != Button::A && !item.is_cycle() {
                     return;
                 }
-                self.apply(item.action.clone(), ctx, fx);
+                match (b, item.choice) {
+                    (Button::A, Some(kind)) => self.apply(MenuAction::OpenChoice(kind), ctx, fx),
+                    _ => self.apply(item.action.clone(), ctx, fx),
+                }
             }
             _ => {}
         }
@@ -1445,6 +1529,42 @@ impl Model {
         }
         names.sort();
         names
+    }
+
+    /// Applies the `i`-th value of a setting.
+    fn pick(&mut self, kind: ChoiceKind, i: usize, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        match kind {
+            ChoiceKind::Sort => {
+                if let Some(v) = self.games.as_mut() {
+                    v.sort = GameSort::ALL.get(i / 2).copied().unwrap_or_default();
+                    v.descending = i % 2 == 1;
+                    v.reorder(&ctx.systems[v.system]);
+                }
+            }
+            ChoiceKind::ViewStyle => {
+                let Some(style) = ViewStyle::ALL.get(i).copied() else { return };
+                match &self.games {
+                    Some(v) => {
+                        let id = ctx.systems[v.system].id.clone();
+                        ctx.config.systems.views.insert(id, style);
+                    }
+                    None => ctx.config.gamelist_view = style,
+                }
+                fx.push(Effect::SaveConfig);
+            }
+            ChoiceKind::Genre | ChoiceKind::Players => {
+                let Some(sys) = self.games.as_ref().and_then(|v| ctx.systems.get(v.system)) else { return };
+                let values = if kind == ChoiceKind::Genre { games::values(sys, |m| m.genre.as_ref()) } else { games::values(sys, |m| m.players.as_ref()) };
+                let picked = i.checked_sub(1).and_then(|p| values.get(p).cloned());
+                self.edit_filter(ctx, |f| if kind == ChoiceKind::Genre { f.genre = picked } else { f.players = picked });
+            }
+            ChoiceKind::Theme => {
+                if let Some(t) = ctx.themes.get(i) {
+                    ctx.config.theme = t.id.clone();
+                    fx.push(Effect::SaveConfig);
+                }
+            }
+        }
     }
 
     /// Changes the gamelist filter and rebuilds the list.
@@ -1532,12 +1652,15 @@ impl Model {
                 self.menus.clear();
                 self.prompt = Some(Prompt { kind: PromptKind::NewCollection, keyboard: Keyboard::new(false) });
             }
-            MenuAction::DeleteCollection => self.menus.push(MenuState { kind: MenuKind::ConfirmDelete, cursor: 1 }),
-            MenuAction::DeleteCollectionConfirmed => {
+            MenuAction::DeleteCollection => {
                 let name = self.games.as_ref().and_then(|v| ctx.systems.get(v.system)).and_then(collections::list_name).map(str::to_string);
-                self.menus.clear();
                 if let Some(name) = name {
-                    fx.push(Effect::DeleteCollection(name));
+                    self.menus.clear();
+                    self.msgbox = Some(
+                        MsgBox::new(msgbox::MsgIcon::Question, format!("REALLY DELETE THE COLLECTION «{}»?", name.to_uppercase()))
+                            .button("YES", vec![Effect::DeleteCollection(name)])
+                            .button("NO", Vec::new()),
+                    );
                 }
             }
             MenuAction::TypeFilter => {
@@ -1569,6 +1692,15 @@ impl Model {
                         v.cursor = v.order.iter().position(|&i| games::initial(&sys.games[i].name) == letter).unwrap_or(v.cursor);
                     }
                 }
+            }
+            MenuAction::OpenChoice(kind) => {
+                let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
+                let (_, at) = self.choices(kind, &env);
+                self.menus.push(MenuState { kind: MenuKind::Choice(kind), cursor: at });
+            }
+            MenuAction::Pick(kind, i) => {
+                self.menus.pop();
+                self.pick(kind, i, ctx, fx);
             }
             MenuAction::ToggleSystem(id) => {
                 if !ctx.config.systems.hidden.remove(&id) {
@@ -1633,7 +1765,11 @@ impl Model {
             MenuAction::CycleGameSort | MenuAction::ToggleFavoritesFirst => {
                 if let Some(v) = self.games.as_mut() {
                     if action == MenuAction::CycleGameSort {
-                        v.sort = v.sort.next();
+                        // Ascending, then descending, of each key in turn.
+                        v.descending ^= true;
+                        if !v.descending {
+                            v.sort = v.sort.next();
+                        }
                     } else {
                         v.favorites_first ^= true;
                     }
@@ -1647,17 +1783,6 @@ impl Model {
                     self.system_cursor = ctx.systems.iter().position(|s| s.id == id).unwrap_or(0);
                 }
                 self.menus.clear();
-            }
-            MenuAction::CycleEmulator { per_game } => {
-                let Some((sys, rom)) = self.current_rom(ctx.systems) else { return };
-                let Some(def) = sys.def.cloned() else { return };
-                let key = if per_game { launch::game_key(sys.id, rom) } else { sys.id.to_string() };
-                let next = launch::next_choice(ctx.config.systems.emulators.get(&key).map(String::as_str), &launch::choices(&def));
-                match next {
-                    Some(c) => ctx.config.systems.emulators.insert(key, c.encode()),
-                    None => ctx.config.systems.emulators.remove(&key),
-                };
-                fx.push(Effect::SaveConfig);
             }
             MenuAction::OpenSettings(page) => {
                 let (screen, out) = settings::Screen::open(page);
@@ -2025,20 +2150,89 @@ mod tests {
         assert!(kinds.contains(&MenuAction::DeleteCollection));
         let at = kinds.iter().position(|a| *a == MenuAction::DeleteCollection).unwrap();
         f.press(&vec![Down; at]);
+        assert!(f.press(&[A]).is_empty());
+        assert!(f.model.msgbox.is_some() && f.model.menus.is_empty());
+        assert!(f.press(&[B]).is_empty() && f.model.msgbox.is_none(), "backing out deletes nothing");
+        f.press(&[Select]);
+        f.press(&vec![Down; at]);
         f.press(&[A]);
-        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::ConfirmDelete));
-        assert!(f.press(&[B]).is_empty());
-        f.press(&[A]);
-        let fx = f.press(&[Up, A]);
+        let fx = f.press(&[A]); // YES is focused first
         assert_eq!(fx, vec![Effect::DeleteCollection("Best".into())]);
+    }
+
+    fn open_game_menu_entry(f: &mut Fx, action: GameAction) {
+        f.press(&[PageDown, A]);
+        f.long(A);
+        let at = f.model.game_menu.as_ref().unwrap().entries().position(|e| e.action == action).unwrap();
+        f.press(&vec![Down; at]);
+        f.press(&[A]);
+    }
+
+    #[test]
+    fn editing_metadata_holds_changes_until_saved() {
+        let mut f = Fx::new();
+        open_game_menu_entry(&mut f, GameAction::EditMetadata);
+        assert!(f.model.features.as_ref().is_some_and(|v| v.meta.is_some()));
+        f.press(&[Down; 11]); // FAVORITE
+        assert!(f.press(&[Right]).is_empty(), "nothing is written yet");
+        let fx = f.press(&[Start]);
+        assert!(matches!(fx.as_slice(), [Effect::SaveMetadata { changes, .. }] if changes == &[("favorite".to_string(), Some("true".to_string()))]));
+        assert!(f.model.features.is_none());
+    }
+
+    #[test]
+    fn leaving_a_changed_metadata_page_asks_to_save() {
+        let mut f = Fx::new();
+        open_game_menu_entry(&mut f, GameAction::EditMetadata);
+        assert!(f.press(&[B]).is_empty() && f.model.msgbox.is_none(), "unchanged: just closes");
+        open_game_menu_entry(&mut f, GameAction::EditMetadata);
+        f.press(&[Down; 11]);
+        f.press(&[Right, B]);
+        assert!(f.model.msgbox.is_some() && f.model.features.is_none());
+        assert!(matches!(f.press(&[A]).as_slice(), [Effect::SaveMetadata { .. }]), "YES saves");
+    }
+
+    #[test]
+    fn find_similar_filters_by_the_game_name() {
+        let mut f = Fx::new();
+        open_game_menu_entry(&mut f, GameAction::FindSimilar);
+        let v = f.model.games.as_ref().unwrap();
+        assert_eq!(v.filter.text, "Aa");
+        assert_eq!(v.order.len(), 1);
     }
 
     #[test]
     fn view_style_cycles_per_system() {
         let mut f = Fx::new();
-        f.press(&[PageDown, A, Select, Down, Down, Down, Down, Down, Down, A]); // options → gamelist view style
+        f.press(&[PageDown, A, Select, Down, Down, Down, Down, Down, Down, Right]); // options → gamelist view style
         assert_eq!(f.config.systems.views.get("nes"), Some(&ViewStyle::Grid));
         assert_eq!(f.config.systems.views.get("snes"), None);
+    }
+
+    #[test]
+    fn a_opens_the_list_of_values_and_picking_applies_it() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A, Select, Down, Down, Down, Down, Down, Down, A]);
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::Choice(ChoiceKind::ViewStyle)));
+        assert_eq!(f.model.menus.last().map(|m| m.cursor), Some(1), "starts on the current value (Detailed)");
+        let fx = f.press(&[Down, A]);
+        assert_eq!(fx, vec![Effect::SaveConfig]);
+        assert_eq!(f.config.systems.views.get("nes"), Some(&ViewStyle::Grid));
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::GameOptions), "back on the options");
+    }
+
+    #[test]
+    fn sorting_has_both_directions() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A, Select, Down, Down, Down, Down, A]); // Sort games by
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::Choice(ChoiceKind::Sort)));
+        f.press(&[Down, A]); // Name, descending
+        let v = f.model.games.as_ref().unwrap();
+        assert!(v.descending);
+        assert_eq!(v.order, vec![2, 1, 0]);
+        f.press(&[Right]); // ← → steps through: next is Rating ascending
+        let v = f.model.games.as_ref().unwrap();
+        assert!(!v.descending && v.sort == GameSort::Rating);
     }
 
     #[test]
@@ -2075,7 +2269,7 @@ mod tests {
         let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &themes, pads: &[], caps: Capabilities::default(), seed: 0 };
         f.model.handle(Button::Start, &mut ctx);
         f.model.handle(Button::A, &mut ctx); // Ajustes
-        let fx = f.model.handle(Button::A, &mut ctx); // Tema
+        let fx = f.model.handle(Button::Right, &mut ctx); // Tema
         assert_eq!(fx, vec![Effect::SaveConfig]);
         assert_eq!(ctx.config.theme, "light");
     }

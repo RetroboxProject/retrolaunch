@@ -84,6 +84,7 @@ pub struct Gfx {
     strokes: HashMap<(i32, i32), RoundTex>,
     shadows: HashMap<(i32, i32, i32, i32), Texture<'static>>,
     icons: HashMap<(Icon, i32), Texture<'static>>,
+    svgs: HashMap<(crate::svg::Svg, i32), Texture<'static>>,
     images: HashMap<ImgKey, ImgState>,
     queue: VecDeque<ImgKey>,
     in_flight: usize,
@@ -199,6 +200,7 @@ impl Gfx {
             strokes: HashMap::new(),
             shadows: HashMap::new(),
             icons: HashMap::new(),
+            svgs: HashMap::new(),
             images: HashMap::new(),
             queue: VecDeque::new(),
             in_flight: 0,
@@ -778,6 +780,23 @@ impl Gfx {
         let r = Rect::from_center(rect.center(), side, side);
         self.ensure_icon(icon, px);
         if let Some(t) = self.icons.get_mut(&(icon, px)) {
+            t.set_color_mod(color.r, color.g, color.b);
+            t.set_alpha_mod(color.a);
+            let _ = self.canvas.copy_f(t, None, FRect::new(r.x, r.y, r.w, r.h));
+        }
+    }
+
+    /// Draws a vector icon tinted `color` into the largest square of `rect`.
+    pub fn svg(&mut self, icon: crate::svg::Svg, rect: Rect, color: Color) {
+        let px = rect.w.min(rect.h).round() as i32;
+        let r = Rect::from_center(rect.center(), px as f32, px as f32);
+        if !self.svgs.contains_key(&(icon, px)) {
+            let side = px.max(4) as u32;
+            if let Some(t) = icon.render(side).and_then(|rgba| self.texture_from_rgba(side, side, &rgba)) {
+                self.svgs.insert((icon, px), t);
+            }
+        }
+        if let Some(t) = self.svgs.get_mut(&(icon, px)) {
             t.set_color_mod(color.r, color.g, color.b);
             t.set_alpha_mod(color.a);
             let _ = self.canvas.copy_f(t, None, FRect::new(r.x, r.y, r.w, r.h));

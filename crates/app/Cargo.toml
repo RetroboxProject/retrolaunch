@@ -12,3 +12,4 @@ retrolaunch-platform.workspace = true
 retrolaunch-theme = { version = "0.1.0", path = "../theme" }
 sdl2 = "0.39.0"
 tiny-skia = "0.12.0"
+nsvg = { version = "0.5.1", default-features = false }

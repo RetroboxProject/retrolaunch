@@ -3,8 +3,43 @@
 use super::{Ui, View};
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
-use retrolaunch_core::nav::{Hit, MenuEnv, Model};
+use crate::svg::Svg;
+use retrolaunch_core::nav::{ChoiceKind, Hit, MenuAction, MenuEnv, MenuKind, Model};
+use retrolaunch_core::PowerAction;
 use retrolaunch_theme::Color;
+
+/// The icon of a menu row, by what it does.
+fn icon_of(action: &MenuAction) -> Option<Svg> {
+    Some(match action {
+        MenuAction::Open(kind) => match kind {
+            MenuKind::Settings => Svg::Settings,
+            MenuKind::Collections | MenuKind::AutoCollections | MenuKind::CustomCollections => Svg::BookOpen,
+            MenuKind::Power => Svg::Power,
+            MenuKind::SystemSort => Svg::ArrowUp,
+            MenuKind::AddToList => Svg::Save,
+            MenuKind::Letters => Svg::Skip,
+            MenuKind::SystemsDisplayed | MenuKind::GroupedSystems | MenuKind::StartSystem => Svg::Gamepad,
+            _ => Svg::Info,
+        },
+        MenuAction::OpenSettings(_) => Svg::Settings,
+        MenuAction::OpenApps => Svg::System,
+        MenuAction::OpenFeatures(_) => Svg::Gamepad,
+        MenuAction::Rescan => Svg::Refresh,
+        MenuAction::Close => Svg::Close,
+        MenuAction::CycleTheme => Svg::Sun,
+        MenuAction::Power(PowerAction::Shutdown) => Svg::Power,
+        MenuAction::Power(PowerAction::Reboot) => Svg::Restart,
+        MenuAction::Power(PowerAction::Suspend) => Svg::Moon,
+        MenuAction::NewCollection | MenuAction::TypeFilter => Svg::Keyboard,
+        MenuAction::RandomGame | MenuAction::NextLetter => Svg::Skip,
+        MenuAction::CycleGameSort | MenuAction::OpenChoice(ChoiceKind::Sort) => Svg::ArrowUp,
+        MenuAction::OpenChoice(_) => Svg::Info,
+        MenuAction::ToggleFavoritesFirst => Svg::Trophy,
+        MenuAction::DeleteCollection | MenuAction::RemoveFromList => Svg::Delete,
+        MenuAction::ResetFilters => Svg::History,
+        _ => return None,
+    })
+}
 
 impl Ui {
     pub(super) fn menu(&mut self, g: &mut Gfx, screen: Rect, model: &Model, v: &View) {
@@ -49,8 +84,13 @@ impl Ui {
                 g.fill_rrect(rect, self.theme.metrics.radius_row * k, c.accent);
             }
             let (fg, dim): (Color, Color) = if sel { (c.accent_text, c.accent_text.with_alpha_mul(0.85)) } else { (c.text, c.text_dim) };
-            let label_w = if it.value.is_some() { rect.w * 0.55 } else { rect.w - 36.0 * k };
-            g.text_fit(&it.label, FontId::Regular, 19.0 * k, fg, Rect::new(rect.x + 18.0 * k, rect.y, label_w, rect.h), 0.0);
+            let mut label_x = rect.x + 18.0 * k;
+            if let Some(icon) = icon_of(&it.action) {
+                g.svg(icon, Rect::from_center(pt(label_x + 12.0 * k, rect.center().y), 24.0 * k, 24.0 * k), fg);
+                label_x += 40.0 * k;
+            }
+            let label_w = if it.value.is_some() { rect.w * 0.55 } else { rect.w - 36.0 * k } - (label_x - rect.x - 18.0 * k);
+            g.text_fit(&it.label, FontId::Regular, 19.0 * k, fg, Rect::new(label_x, rect.y, label_w, rect.h), 0.0);
             let cx = rect.right() - 18.0 * k;
             if it.submenu && it.value.is_none() {
                 g.icon(Icon::ChevronRight, Rect::from_center(pt(cx - 7.0 * k, rect.center().y), 16.0 * k, 16.0 * k), dim);

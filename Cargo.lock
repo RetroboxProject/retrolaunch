@@ -328,6 +328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "nsvg"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0bfa50149c05ca80b01c6a30452084a98d96279f911df8b6840bd18b068cc120"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -386,6 +395,7 @@ dependencies = [
  "chrono",
  "fontdue",
  "image",
+ "nsvg",
  "retrolaunch-core",
  "retrolaunch-platform",
  "retrolaunch-theme",

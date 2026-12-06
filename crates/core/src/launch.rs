@@ -48,6 +48,28 @@ impl Choice {
     }
 }
 
+/// Exit codes the Retrobox launcher uses to report its own errors; any other
+/// non-zero code is just the emulator's and only gets logged (EmulationStation's rule).
+pub const ERROR_CODES: std::ops::RangeInclusive<i32> = 200..=300;
+
+/// File where the launcher leaves the text of a free-form error (codes 250 and 299).
+pub const ERROR_LOG: &str = "/tmp/launch_error.log";
+
+/// Text for an error exit code, as EmulationStation words it. `detail` supplies the
+/// launcher's own message for the codes that carry one.
+pub fn exit_message(code: i32, detail: impl FnOnce() -> Option<String>) -> String {
+    match code {
+        200 => "THE EMULATOR EXITED UNEXPECTEDLY".to_string(),
+        201 => "BAD COMMAND LINE ARGUMENTS".to_string(),
+        202 => "INVALID CONFIGURATION".to_string(),
+        203 => "UNKNOWN EMULATOR".to_string(),
+        204 => "EMULATOR IS MISSING".to_string(),
+        205 => "CORE IS MISSING".to_string(),
+        250 | 299 => detail().filter(|d| !d.trim().is_empty()).unwrap_or_else(|| format!("UNKNOWN ERROR : {code}")),
+        _ => format!("UNKNOWN ERROR : {code}"),
+    }
+}
+
 /// Key under which a per-game override is stored.
 pub fn game_key(system_id: &str, rom: &Path) -> String {
     format!("{system_id}:{}", rom.file_name().map(|f| f.to_string_lossy()).unwrap_or_default())
@@ -251,6 +273,16 @@ pub fn event_path_for(devices: &[InputDevice], name: &str, guid: &str) -> Option
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn exit_codes_read_like_emulationstation() {
+        use super::*;
+        assert_eq!(exit_message(204, || None), "EMULATOR IS MISSING");
+        assert_eq!(exit_message(299, || Some("disk full".into())), "disk full");
+        assert_eq!(exit_message(250, || Some("  ".into())), "UNKNOWN ERROR : 250");
+        assert_eq!(exit_message(231, || None), "UNKNOWN ERROR : 231");
+        assert!(ERROR_CODES.contains(&200) && ERROR_CODES.contains(&300) && !ERROR_CODES.contains(&1));
+    }
+
     use super::*;
 
     #[test]

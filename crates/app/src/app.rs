@@ -8,6 +8,7 @@ use retrolaunch_core::inputcfg::{DeviceId, DeviceKind, InputConfigs};
 use retrolaunch_core::mapper::{Detect, Mapper};
 use retrolaunch_core::nav::{PadEntry, PadStatus};
 use retrolaunch_core::collections;
+use retrolaunch_core::msgbox::{MsgBox, MsgIcon};
 use retrolaunch_core::{gamelist_edit, plays};
 use retrolaunch_core::nav::{Ctx, Effect, Model, ThemeEntry};
 use retrolaunch_core::platform::Platform;
@@ -20,7 +21,7 @@ use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
 use retrolaunch_core::apps::AppEntry;
 use retrolaunch_core::features::{self, FeatureCatalog, Locations};
-use retrolaunch_core::featuresview::FeaturesView;
+use retrolaunch_core::featuresview::{self, FeaturesView};
 use retrolaunch_core::nav::FeatureTarget;
 use retrolaunch_core::game_settings::{self, Scope};
 use retrolaunch_core::services::windows::{self, Decision};
@@ -71,12 +72,16 @@ struct State {
     install: Option<Install>,
     catalog: Arc<SystemCatalog>,
     ignored: Vec<String>,
+    /// What the open features page is for, to rebuild it when the emulator changes.
+    features_target: Option<FeatureTarget>,
     /// Games of hidden systems that still feed the collections.
     extra: Vec<retrolaunch_core::Game>,
     /// The launcher has shown its first library (the start-on setting applies once).
     started: bool,
     pad_infos: Vec<PadInfo>,
     running: Option<crate::launcher::Running>,
+    /// Name of the game being started: a popup stands in until the window loses focus.
+    launching: Option<String>,
     runtime_dir: std::path::PathBuf,
     /// Window has input focus; when lost the launcher dims to black and ignores input.
     focused: bool,
@@ -267,9 +272,9 @@ impl State {
         match spec {
             Some(spec) => {
                 let path = g.path.clone();
-                self.record_play(&path);
                 let log = self.runtime_dir.join("launch.log");
-                self.running = Some(crate::launcher::spawn(name, spec, log));
+                self.launching = Some(name.clone());
+                self.running = Some(crate::launcher::spawn(name, path, spec, log));
             }
             None => self.toast(format!("Cannot launch «{name}»: enable Retrobox or set launch_command")),
         }
@@ -278,18 +283,53 @@ impl State {
     fn poll_running(&mut self) {
         let Some(r) = &self.running else { return };
         let Ok(outcome) = r.rx.try_recv() else { return };
-        let name = r.name.clone();
+        let (name, path) = (r.name.clone(), r.path.clone());
         self.running = None;
+        self.launching = None;
         self.raise = true;
+        // As EmulationStation: only a clean exit counts as a play.
+        if outcome == crate::launcher::Outcome::Finished {
+            self.record_play(&path);
+        }
         // The game just played moves up the "last played" collection.
         self.refresh_collections();
-        match outcome {
-            crate::launcher::Outcome::Finished => {}
-            crate::launcher::Outcome::Failed(why) => {
-                let log = self.runtime_dir.join("launch.log");
-                self.toast(format!("«{name}» failed ({why}); see {}", log.display()));
+        let message = match outcome {
+            crate::launcher::Outcome::Finished => None,
+            crate::launcher::Outcome::NotStarted(why) => Some(why),
+            crate::launcher::Outcome::Exited(Some(code)) if launch::ERROR_CODES.contains(&code) => {
+                // The launcher leaves the text of its own errors in a file.
+                let text = launch::exit_message(code, || {
+                    let text = std::fs::read_to_string(launch::ERROR_LOG).ok();
+                    let _ = std::fs::remove_file(launch::ERROR_LOG);
+                    text
+                });
+                Some(text)
+            }
+            crate::launcher::Outcome::Exited(code) => {
+                eprintln!("«{name}» ended with exit code {code:?}");
+                None
+            }
+        };
+        if let Some(text) = message {
+            self.model.msgbox = Some(MsgBox::notice(MsgIcon::Error, format!("AN ERROR OCCURRED:\n{text}"), "OK"));
+        }
+    }
+
+    /// Stores edited metadata in the game's gamelist and on every listing of the game.
+    fn save_metadata(&mut self, rom: &std::path::Path, changes: &[(String, Option<String>)]) {
+        for game in self.systems.iter_mut().flat_map(|s| s.games.iter_mut()).filter(|g| g.path == rom) {
+            retrolaunch_core::metaedit::apply(game, changes);
+        }
+        let fields = retrolaunch_core::metaedit::xml_fields(changes);
+        if let Some((list, rel)) = gamelist_edit::locate(&self.config.roms_dir, rom) {
+            let borrowed: Vec<gamelist_edit::Field> = fields.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            if let Err(e) = gamelist_edit::update_file(&list, &rel, &borrowed) {
+                self.toast(format!("Could not write the gamelist: {e}"));
+                return;
             }
         }
+        self.refresh_collections();
+        self.toast("Metadata saved".to_string());
     }
 
     fn create_collection(&mut self, name: &str) {
@@ -442,12 +482,14 @@ impl State {
 
     /// Builds the features page of `target` and shows it.
     fn open_features(&mut self, target: FeatureTarget) {
-        let (title, scope, list) = match target {
-            FeatureTarget::Global => ("ALL SYSTEMS".to_string(), Scope::Global, self.features.global_features()),
+        // (title, scope, features, emulator row: (system, stored key, definition))
+        let (title, scope, list, emulator) = match target {
+            FeatureTarget::Global => ("ALL SYSTEMS".to_string(), Scope::Global, self.features.global_features(), None),
             FeatureTarget::System(i) => {
                 let Some(sys) = self.systems.get(i) else { return };
                 let (emu, core) = self.emulator_for(&sys.id, sys.def.as_ref(), None);
-                (format!("{} FEATURES", sys.fullname.to_uppercase()), Scope::System(sys.id.clone()), self.features.features_for(&emu, &core, &sys.id))
+                let list = self.features.features_for(&emu, &core, &sys.id);
+                (format!("{} FEATURES", sys.fullname.to_uppercase()), Scope::System(sys.id.clone()), list, sys.def.clone().map(|d| (sys.id.clone(), d)))
             }
             FeatureTarget::Game { system, game } => {
                 let Some(sys) = self.systems.get(system) else { return };
@@ -455,12 +497,39 @@ impl State {
                 let owner = sys.owner(g);
                 let (emu, core) = self.emulator_for(owner.id, owner.def, Some(&g.path));
                 let file = g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                (g.name.to_uppercase(), Scope::Game { system: owner.id.to_string(), file }, self.features.features_for(&emu, &core, owner.id))
+                let list = self.features.features_for(&emu, &core, owner.id);
+                (g.name.to_uppercase(), Scope::Game { system: owner.id.to_string(), file }, list, owner.def.cloned().map(|d| (owner.id.to_string(), d)))
             }
         };
         let values = game_settings::load(&self.feature_store);
         let section = scope.section();
-        self.model.features = Some(FeaturesView::new(title, scope, list, &self.feature_locations, |k| values.get(&section, k).map(str::to_string)));
+        let mut view = FeaturesView::new(title, scope.clone(), list, &self.feature_locations, |k| values.get(&section, k).map(str::to_string));
+        if let (true, Some((_, def))) = (self.retrobox_active(), emulator) {
+            let choices: Vec<retrolaunch_core::features::Choice> = launch::choices(&def).iter().map(|c| retrolaunch_core::features::Choice { name: c.encode(), value: c.encode() }).collect();
+            if !choices.is_empty() {
+                let current = self.config.systems.emulators.get(&emulator_key(&scope)).cloned();
+                view = view.with_emulator(choices, current);
+            }
+        }
+        // Keep the place when the page is rebuilt after an emulator change.
+        if let Some(old) = self.model.features.as_ref().filter(|_| self.features_target == Some(target)) {
+            view.cursor = old.cursor.min(view.rows.len().saturating_sub(1));
+        }
+        self.features_target = Some(target);
+        self.model.features = Some(view);
+    }
+
+    /// The emulator row was changed: store it and rebuild the page (the features depend on the emulator).
+    fn set_emulator(&mut self, scope: &Scope, value: Option<String>) {
+        let key = emulator_key(scope);
+        match value {
+            Some(v) => self.config.systems.emulators.insert(key, v),
+            None => self.config.systems.emulators.remove(&key),
+        };
+        self.save_config();
+        if let Some(target) = self.features_target {
+            self.open_features(target);
+        }
     }
 
     /// Starts the application at `i` as a detached process.
@@ -682,6 +751,7 @@ impl State {
         for e in effects {
             match e {
                 Effect::OpenFeatures(target) => self.open_features(target),
+                Effect::SetFeature { scope, key, value } if key == featuresview::EMULATOR_KEY => self.set_emulator(&scope, value),
                 Effect::SetFeature { scope, key, value } => {
                     if let Err(e) = game_settings::store(&self.feature_store, &scope, &key, value.as_deref()) {
                         self.toast(format!("Could not save {}: {e}", self.feature_store.display()));
@@ -725,6 +795,7 @@ impl State {
                 }
                 Effect::CreateCollection(name) => self.create_collection(&name),
                 Effect::DeleteCollection(name) => self.delete_collection(&name),
+                Effect::SaveMetadata { rom, changes } => self.save_metadata(&rom, &changes),
                 Effect::SetFavorite { path, favorite } => {
                     if let Err(e) = gamelist_edit::set_favorite(&self.config.roms_dir, &path, favorite) {
                         self.toast(format!("Could not write the gamelist: {e}"));
@@ -874,10 +945,12 @@ pub fn run() -> Result<(), String> {
         install,
         catalog: Arc::new(catalog),
         ignored,
+        features_target: None,
         extra: Vec::new(),
         started: false,
         pad_infos: Vec::new(),
         running: None,
+        launching: None,
         runtime_dir,
         focused: true,
         raise: false,
@@ -1023,6 +1096,9 @@ pub fn run() -> Result<(), String> {
                     st.focused = f;
                     st.hold = None;
                     st.spent = None;
+                    if !f {
+                        st.launching = None;
+                    }
                     st.drag = None;
                     if f {
                         // Drop stale presses made while another window had focus.
@@ -1030,9 +1106,9 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 Input::Button(_) | Input::Click(_) if !st.focused => {}
-                Input::Button(b) if !loading => st.press_or_hold(b),
+                Input::Button(b) if !loading && st.running.is_none() => st.press_or_hold(b),
                 Input::Release(b) => st.release(b),
-                Input::Click(p) if !loading => {
+                Input::Click(p) if !loading && st.running.is_none() => {
                     let p = to_pixels(&gfx, p);
                     match ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h) {
                         // Player cards may be dragged: decide on release whether it was a click.
@@ -1112,7 +1188,7 @@ pub fn run() -> Result<(), String> {
         let pad_activity = pads.activity();
         let pad_charge = pads.charge_levels();
         let link = st.net_status.as_ref().map(retrolaunch_core::status::link);
-        let playing = st.running.as_ref().map(|r| format!("Playing «{}»…", r.name));
+        let playing = st.running.as_ref().filter(|_| st.launching.is_none()).map(|r| format!("Playing «{}»…", r.name));
         let view = View {
             systems: &st.systems,
             config: &st.config,
@@ -1122,6 +1198,7 @@ pub fn run() -> Result<(), String> {
             apps: &st.apps,
             themes: &st.theme_list,
             loading,
+            launching: st.launching.as_deref(),
             error: st.scan_error.as_deref(),
             toast: playing.as_deref().or_else(|| st.toast.as_ref().map(|(t, _)| t.as_str())),
             pad_activity: &pad_activity,
@@ -1146,4 +1223,13 @@ pub fn run() -> Result<(), String> {
         gfx.canvas.present();
     }
     Ok(())
+}
+
+/// Key of the emulator override of a scope in `systems.ini`.
+fn emulator_key(scope: &Scope) -> String {
+    match scope {
+        Scope::Game { system, file } => format!("{system}:{file}"),
+        Scope::System(id) => id.clone(),
+        Scope::Global => String::new(),
+    }
 }

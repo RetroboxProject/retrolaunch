@@ -172,6 +172,9 @@ impl Ui {
 
 /// Help prompts by context (like ES's `HelpComponent`).
 pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
+    if model.msgbox.is_some() {
+        return vec![("< >", "Select"), ("A", "Choose"), ("B", "Close")];
+    }
     if model.prompt.is_some() {
         return vec![("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Select", "Shift"), ("Start", "OK"), ("B", "Cancel")];
     }
@@ -181,6 +184,9 @@ pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
     if let Some(f) = &model.features {
         if f.edit.is_some() {
             return vec![("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Start", "OK"), ("B", "Cancel")];
+        }
+        if f.meta.is_some() {
+            return vec![("< >", "Change"), ("A", "Edit"), ("X", "Clear"), ("Start", "Save"), ("B", "Back")];
         }
         return vec![("< >", "Change"), ("A", "Next"), ("X", "Default"), ("B", "Back")];
     }

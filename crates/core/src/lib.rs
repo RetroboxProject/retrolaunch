@@ -18,6 +18,8 @@ pub mod games;
 pub mod gamelist;
 pub mod gamelist_edit;
 pub mod legacy;
+pub mod metaedit;
+pub mod msgbox;
 pub mod input;
 pub mod inputcfg;
 pub mod launch;

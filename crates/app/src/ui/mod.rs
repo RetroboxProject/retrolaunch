@@ -7,6 +7,7 @@ mod chrome;
 mod features;
 mod gamemenu;
 mod games;
+mod dialog;
 mod menu;
 pub mod overlay;
 pub mod players;
@@ -35,6 +36,8 @@ pub struct View<'a> {
     /// Instance id of the pad whose HOTKEY was just pressed.
     pub identify: Option<u32>,
     pub loading: bool,
+    /// Game being started: a popup shows until the window loses focus.
+    pub launching: Option<&'a str>,
     pub error: Option<&'a str>,
     pub toast: Option<&'a str>,
     /// Per pad in player order: `(anything held, HOTKEY held)`.
@@ -142,6 +145,12 @@ impl Ui {
         }
         if let Some(p) = &model.prompt {
             self.keyboard_dialog(g, screen, p.title(), &p.keyboard);
+        }
+        if let Some(name) = v.launching {
+            self.launch_dialog(g, screen, name);
+        }
+        if let Some(b) = &model.msgbox {
+            self.msgbox(g, screen, b);
         }
         if let Some(a) = &model.game_ask {
             self.replace_dialog(g, screen, &a.running, &a.game);

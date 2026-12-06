@@ -8,6 +8,9 @@ use crate::input::Button;
 use crate::game_settings::Scope;
 use crate::vkeyboard::{Keyboard, Outcome as KeyOutcome};
 
+/// Key of the emulator row; the app handles it apart from the stored features.
+pub const EMULATOR_KEY: &str = "__emulator";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FeatureRow {
     pub feature: Feature,
@@ -15,13 +18,17 @@ pub struct FeatureRow {
     pub choices: Vec<Choice>,
     /// Value set in this scope; `None` is "Default".
     pub value: Option<String>,
+    /// What an unset row shows.
+    pub empty: &'static str,
+    /// Whether the row can be unset (false: a yes/no that always has a value).
+    pub nullable: bool,
 }
 
 impl FeatureRow {
     /// What the row shows on its right.
     pub fn shown(&self) -> String {
         match &self.value {
-            None => "Default".to_string(),
+            None => self.empty.to_string(),
             Some(v) => self.choices.iter().find(|c| &c.value == v).map_or_else(|| v.clone(), |c| c.name.clone()),
         }
     }
@@ -39,6 +46,16 @@ pub struct FeaturesView {
     pub cursor: usize,
     /// Free-text editor for the row under the cursor.
     pub edit: Option<Keyboard>,
+    /// Set when the page edits a game's metadata: changes are held until saved.
+    pub meta: Option<MetaTarget>,
+}
+
+/// What a metadata page edits and how it started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MetaTarget {
+    pub rom: std::path::PathBuf,
+    /// Value of each row when the page opened.
+    pub original: Vec<Option<String>>,
 }
 
 /// What a button did, for the model to act on.
@@ -48,6 +65,8 @@ pub enum Outcome {
     /// Store (or, for `None`, remove) `key` in `scope`.
     Set { scope: Scope, key: String, value: Option<String> },
     Close,
+    /// Start on a metadata page: save and close.
+    Save,
 }
 
 impl FeaturesView {
@@ -55,9 +74,31 @@ impl FeaturesView {
     pub fn new(title: impl Into<String>, scope: Scope, features: Vec<Feature>, loc: &Locations, current: impl Fn(&str) -> Option<String>) -> Self {
         let rows = features
             .into_iter()
-            .map(|f| FeatureRow { choices: loc.choices(&f), value: current(&f.key).filter(|v| !v.is_empty()), feature: f })
+            .map(|f| FeatureRow { choices: loc.choices(&f), value: current(&f.key).filter(|v| !v.is_empty()), empty: "Default", nullable: true, feature: f })
             .collect();
-        Self { title: title.into(), scope, rows, cursor: 0, edit: None }
+        Self { title: title.into(), scope, rows, cursor: 0, edit: None, meta: None }
+    }
+
+    /// Puts the emulator/core choice first, as the top row of the page.
+    pub fn with_emulator(mut self, choices: Vec<Choice>, current: Option<String>) -> Self {
+        let feature = Feature {
+            key: EMULATOR_KEY.to_string(),
+            name: "EMULATOR".to_string(),
+            description: "Emulator and core used to run it. Default follows the system's setting.".to_string(),
+            choices: choices.clone(),
+            preset: None,
+            group: "EMULATOR".to_string(),
+            submenu: None,
+            order: None,
+        };
+        self.rows.insert(0, FeatureRow { feature, choices, value: current, empty: "Default", nullable: true });
+        self
+    }
+
+    /// Rows whose value differs from when the page opened: `(key, new value)`.
+    pub fn changes(&self) -> Vec<(String, Option<String>)> {
+        let Some(meta) = &self.meta else { return Vec::new() };
+        self.rows.iter().zip(&meta.original).filter(|(r, o)| &r.value != *o).map(|(r, _)| (r.feature.key.clone(), r.value.clone())).collect()
     }
 
     pub fn description(&self) -> &str {
@@ -84,8 +125,14 @@ impl FeaturesView {
         if row.is_text() {
             return Outcome::Nothing;
         }
+        let found = row.value.as_ref().and_then(|v| row.choices.iter().position(|c| &c.value == v));
+        if !row.nullable {
+            let n = row.choices.len() as isize;
+            let next = (found.map_or(-1, |p| p as isize) + step).rem_euclid(n);
+            return self.set(i, Some(row.choices[next as usize].value.clone()));
+        }
         let n = row.choices.len() as isize + 1; // 0 = Default
-        let cur = row.value.as_ref().and_then(|v| row.choices.iter().position(|c| &c.value == v)).map_or(0, |p| p as isize + 1);
+        let cur = found.map_or(0, |p| p as isize + 1);
         let next = (cur + step).rem_euclid(n);
         let value = (next > 0).then(|| row.choices[next as usize - 1].value.clone());
         self.set(i, value)
@@ -111,7 +158,8 @@ impl FeaturesView {
             Button::Left => return self.cycle(self.cursor, -1),
             Button::Right => return self.cycle(self.cursor, 1),
             Button::A => return self.activate(self.cursor),
-            Button::X => return self.set(self.cursor, None),
+            Button::X if self.rows.get(self.cursor).is_some_and(|r| r.nullable) => return self.set(self.cursor, None),
+            Button::Start if self.meta.is_some() => return Outcome::Save,
             Button::B | Button::Start => return Outcome::Close,
             _ => {}
         }
@@ -252,5 +300,14 @@ mod tests {
         assert_eq!(v.pointer(1), Outcome::Nothing);
         assert_eq!(v.cursor, 1);
         assert!(matches!(v.pointer(1), Outcome::Set { .. }));
+    }
+
+    #[test]
+    fn the_emulator_row_comes_first() {
+        let choices = vec![Choice { name: "libretro/snes9x".into(), value: "libretro/snes9x".into() }];
+        let mut v = view(None).with_emulator(choices, None);
+        assert_eq!(v.rows[0].feature.key, EMULATOR_KEY);
+        assert_eq!(v.rows[0].shown(), "Default");
+        assert_eq!(v.handle(Button::Right), Outcome::Set { scope: Scope::System("snes".into()), key: EMULATOR_KEY.into(), value: Some("libretro/snes9x".into()) });
     }
 }

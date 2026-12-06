@@ -67,23 +67,29 @@ pub fn next_choice(current: &Option<String>, choices: &[String]) -> Option<Strin
     }
 }
 
-/// Indices of `sys.games` in display order.
-pub fn order(sys: &System, sort: GameSort, favorites_first: bool, filter: &Filter) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..sys.games.len()).filter(|&i| filter.accepts(&sys.games[i])).collect();
-    idx.sort_by_cached_key(|&i| {
-        let g = &sys.games[i];
-        let m = g.meta.as_ref();
-        let k: i64 = match sort {
-            GameSort::Name => 0,
-            GameSort::Rating => -((m.and_then(|m| m.rating).unwrap_or(0.0) * 1000.0) as i64),
-            GameSort::Year => m.and_then(|m| m.year()).map_or(i64::MAX, i64::from),
-            GameSort::PlayCount => -m.and_then(|m| m.playcount).map_or(0, i64::from),
-            // `YYYYMMDDTHHMMSS` read as one number: newer is larger.
-            GameSort::LastPlayed => -m.and_then(|m| m.lastplayed.as_deref()).and_then(|t| t.replace('T', "").parse::<i64>().ok()).unwrap_or(0),
-        };
-        (!(favorites_first && g.favorite), k, g.name.to_lowercase())
+/// Indices of `sys.games` in display order. Favorites (when asked) stay first either way.
+pub fn order(sys: &System, sort: GameSort, favorites_first: bool, descending: bool, filter: &Filter) -> Vec<usize> {
+    let mut rows: Vec<(bool, i64, String, usize)> = (0..sys.games.len())
+        .filter(|&i| filter.accepts(&sys.games[i]))
+        .map(|i| {
+            let g = &sys.games[i];
+            let m = g.meta.as_ref();
+            let k: i64 = match sort {
+                GameSort::Name => 0,
+                GameSort::Rating => -((m.and_then(|m| m.rating).unwrap_or(0.0) * 1000.0) as i64),
+                GameSort::Year => m.and_then(|m| m.year()).map_or(i64::MAX, i64::from),
+                GameSort::PlayCount => -m.and_then(|m| m.playcount).map_or(0, i64::from),
+                // `YYYYMMDDTHHMMSS` read as one number: newer is larger.
+                GameSort::LastPlayed => -m.and_then(|m| m.lastplayed.as_deref()).and_then(|t| t.replace('T', "").parse::<i64>().ok()).unwrap_or(0),
+            };
+            (!(favorites_first && g.favorite), k, g.name.to_lowercase(), i)
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let rest = (a.1, &a.2).cmp(&(b.1, &b.2));
+        a.0.cmp(&b.0).then(if descending { rest.reverse() } else { rest })
     });
-    idx
+    rows.into_iter().map(|r| r.3).collect()
 }
 
 pub fn initial(name: &str) -> char {
@@ -137,14 +143,14 @@ mod tests {
     fn favorites_first_then_name() {
         let mut s = sys(&["b", "a", "c"]);
         s.games[2].favorite = true;
-        assert_eq!(order(&s, GameSort::Name, true, &Filter::default()), vec![2, 1, 0]);
-        assert_eq!(order(&s, GameSort::Name, false, &Filter::default()), vec![1, 0, 2]);
+        assert_eq!(order(&s, GameSort::Name, true, false, &Filter::default()), vec![2, 1, 0]);
+        assert_eq!(order(&s, GameSort::Name, false, false, &Filter::default()), vec![1, 0, 2]);
     }
 
     #[test]
     fn letter_jumps() {
         let s = sys(&["Aa", "Ab", "Ba", "Bb", "Ca"]);
-        let o = order(&s, GameSort::Name, false, &Filter::default());
+        let o = order(&s, GameSort::Name, false, false, &Filter::default());
         assert_eq!(letter_jump(&s, &o, 0, true), 2);
         assert_eq!(letter_jump(&s, &o, 3, false), 2);
         assert_eq!(letter_jump(&s, &o, 2, false), 0);
@@ -152,13 +158,21 @@ mod tests {
     }
 
     #[test]
+    fn descending_reverses_but_keeps_favorites_first() {
+        let mut s = sys(&["b", "a", "c"]);
+        assert_eq!(order(&s, GameSort::Name, false, true, &Filter::default()), vec![2, 0, 1]);
+        s.games[1].favorite = true; // "a"
+        assert_eq!(order(&s, GameSort::Name, true, true, &Filter::default()), vec![1, 2, 0]);
+    }
+
+    #[test]
     fn filters_narrow_the_list() {
         let mut s = sys(&["Alpha", "Beta", "alphabet"]);
         s.games[1].favorite = true;
         let f = Filter { text: "ALPHA".into(), ..Filter::default() };
-        assert_eq!(order(&s, GameSort::Name, false, &f), vec![0, 2]);
+        assert_eq!(order(&s, GameSort::Name, false, false, &f), vec![0, 2]);
         let f = Filter { favorites_only: true, ..Filter::default() };
-        assert_eq!(order(&s, GameSort::Name, false, &f), vec![1]);
+        assert_eq!(order(&s, GameSort::Name, false, false, &f), vec![1]);
         assert!(f.is_active() && !Filter::default().is_active());
         let choices = vec!["a".to_string(), "b".to_string()];
         assert_eq!(next_choice(&None, &choices), Some("a".into()));
