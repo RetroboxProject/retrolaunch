@@ -29,7 +29,8 @@ pub struct View<'a> {
     pub loading: bool,
     pub error: Option<&'a str>,
     pub toast: Option<&'a str>,
-    pub pad: Option<&'a str>,
+    /// Per pad in player order: `(anything held, HOTKEY held)`.
+    pub pad_activity: &'a [(bool, bool)],
 }
 
 pub struct Ui {
@@ -45,6 +46,8 @@ pub struct Ui {
     last_games_system: Option<usize>,
     /// Seconds since start, for animations.
     pub(crate) time: f32,
+    /// Smoothed activity glow per pad: `(held, hotkey)` in 0..1.
+    pad_glow: Vec<(f32, f32)>,
 }
 
 pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
@@ -57,7 +60,7 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0 }
+        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new() }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -95,7 +98,7 @@ impl Ui {
             }
             g.clip(None);
         }
-        self.top_bar(g, top, model, v);
+        self.top_bar(g, top, model, v, dt);
         self.bottom_bar(g, bottom, model, v);
         if !model.menus.is_empty() {
             self.menu(g, screen, model, v);

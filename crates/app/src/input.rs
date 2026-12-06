@@ -49,6 +49,11 @@ struct Pad {
     info: PadInfo,
     cfg: Option<InputConfig>,
     source: Source,
+    /// Raw inputs currently held (for the activity indicator).
+    held: HashSet<(BindKind, i64)>,
+    /// Axis values at open time: analog triggers rest at an extreme (±32767)
+    /// and must read as neutral there, as in EmulationStation.
+    rest: Vec<i16>,
 }
 
 /// What the settings menu needs to know about a connected joystick.
@@ -72,7 +77,6 @@ pub struct Pads {
     saved_order: Vec<String>,
     /// While `true` (a mapping screen is open) devices only emit raw events.
     pub capture: bool,
-    pub name: Option<String>,
 }
 
 fn repeats(b: Button) -> bool {
@@ -121,7 +125,6 @@ impl Pads {
             dismissed: HashSet::new(),
             saved_order: Vec::new(),
             capture: false,
-            name: None,
         };
         for i in 0..s.joy.num_joysticks().unwrap_or(0) {
             s.add(i);
@@ -144,6 +147,10 @@ impl Pads {
 
     fn add(&mut self, index: u32) {
         let Ok(joy) = self.joy.open(index) else { return };
+        // SDL also announces devices present at startup with JoyDeviceAdded.
+        if self.pads.iter().any(|(i, _)| *i == joy.instance_id()) {
+            return;
+        }
         let Ok(raw_guid) = self.joy.device_guid(index) else { return };
         let guid = raw_guid.string();
         let name = joy.name();
@@ -161,8 +168,7 @@ impl Pads {
             hats: joy.num_hats() as i32,
             axes: joy.num_axes() as i32,
         };
-        self.name = Some(name);
-        self.pads.push((joy.instance_id(), Pad { _joy: joy, info, cfg, source }));
+        self.pads.push((joy.instance_id(), Pad { rest: (0..joy.num_axes()).map(|a| joy.axis(a).unwrap_or(0)).collect(), _joy: joy, info, cfg, source, held: HashSet::new() }));
         self.resort();
     }
 
@@ -191,6 +197,23 @@ impl Pads {
         let current: Vec<u32> = self.pads.iter().map(|(i, _)| *i).collect();
         self.saved_order = players::saved_after(&self.connected_sorted(), &current, &self.saved_order);
         self.saved_order.clone()
+    }
+
+    /// `(anything held, HOTKEY held)` for each pad in player order.
+    pub fn activity(&self) -> Vec<(bool, bool)> {
+        self.pads
+            .iter()
+            .map(|(_, p)| {
+                let hotkey = p.cfg.as_ref().and_then(|c| c.bindings.get("hotkey")).is_some_and(|b| {
+                    p.held.contains(&(b.kind, b.id)) && (b.kind != BindKind::Hat || self.hat_has(p, b))
+                });
+                (!p.held.is_empty(), hotkey)
+            })
+            .collect()
+    }
+
+    fn hat_has(&self, p: &Pad, b: &inputcfg::Binding) -> bool {
+        p._joy.hat(b.id as u32).is_ok_and(|h| b.active(i32::from(h.to_raw())))
     }
 
     /// Is `ev` a press of this pad's HOTKEY (SELECT when it has none)?
@@ -260,6 +283,17 @@ impl Pads {
     fn joy_event(&mut self, ev: RawEvent, out: &mut Vec<Input>) {
         out.push(Input::Raw(ev));
         let DeviceId::Joystick(inst) = ev.device else { return };
+        if let Some((_, pad)) = self.pads.iter_mut().find(|(i, _)| *i == inst) {
+            let down = match ev.kind {
+                BindKind::Axis => ev.value.abs() > inputcfg::AXIS_ACTIVE,
+                _ => ev.value != 0,
+            };
+            if down {
+                pad.held.insert((ev.kind, ev.id));
+            } else {
+                pad.held.remove(&(ev.kind, ev.id));
+            }
+        }
         let Some((_, pad)) = self.pads.iter().find(|(i, _)| *i == inst) else { return };
         let Some(cfg) = pad.cfg.clone() else {
             if !self.dismissed.contains(&inst) && inputcfg::Binding::capture(&ev).is_some() {
@@ -289,6 +323,9 @@ impl Pads {
             Event::Window { win_event: sdl2::event::WindowEvent::FocusLost, .. } => {
                 self.held.clear();
                 self.translator.reset_all();
+                for (_, p) in &mut self.pads {
+                    p.held.clear();
+                }
                 out.push(Input::Focus(false));
             }
             Event::KeyDown { keycode: Some(k), repeat, .. } => {
@@ -323,7 +360,6 @@ impl Pads {
                 self.resort();
                 self.translator.reset(DeviceId::Joystick(*which));
                 self.held.clear();
-                self.name = self.pads.last().map(|(_, p)| p.info.name.clone());
             }
             Event::JoyButtonDown { which, button_idx, .. } => self.joy_event(joy(*which, BindKind::Button, *button_idx as i64, 1), out),
             Event::JoyButtonUp { which, button_idx, .. } => self.joy_event(joy(*which, BindKind::Button, *button_idx as i64, 0), out),
@@ -331,7 +367,15 @@ impl Pads {
                 self.joy_event(joy(*which, BindKind::Hat, *hat_idx as i64, state.to_raw() as i32), out)
             }
             Event::JoyAxisMotion { which, axis_idx, value, .. } => {
-                self.joy_event(joy(*which, BindKind::Axis, *axis_idx as i64, *value as i32), out)
+                let rest = self
+                    .pads
+                    .iter()
+                    .find(|(i, _)| i == which)
+                    .and_then(|(_, p)| p.rest.get(*axis_idx as usize).copied())
+                    .unwrap_or(0);
+                let at_rest_extreme = i32::from(rest).abs() > inputcfg::AXIS_ACTIVE && i32::from(*value).signum() == i32::from(rest).signum();
+                let v = if at_rest_extreme { 0 } else { i32::from(*value) };
+                self.joy_event(joy(*which, BindKind::Axis, i64::from(*axis_idx), v), out)
             }
             _ => {}
         }

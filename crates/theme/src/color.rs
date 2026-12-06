@@ -9,6 +9,13 @@ pub struct Color {
 }
 
 impl Color {
+    /// Linear interpolation between two colors (`t` in 0..=1).
+    pub fn lerp(self, o: Color, t: f32) -> Color {
+        let t = t.clamp(0.0, 1.0);
+        let m = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8;
+        Color { r: m(self.r, o.r), g: m(self.g, o.g), b: m(self.b, o.b), a: m(self.a, o.a) }
+    }
+
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Self { r, g, b, a: 255 }
     }

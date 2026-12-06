@@ -64,6 +64,10 @@ pub struct Colors {
     pub tile_text: Color,
     /// System icon colors (one is picked per manufacturer).
     pub tile_palette: Vec<Color>,
+    /// Gamepad activity indicator while a button is held (default: `accent`).
+    pub pad_active: Color,
+    /// Gamepad activity indicator while HOTKEY is held (default: amber).
+    pub pad_hotkey: Color,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -228,6 +232,14 @@ impl Theme {
             shadow: resolve(&raw.shadow.0)?,
             tile_text: resolve(&raw.tile_text.0)?,
             tile_palette: raw.tile_palette.iter().map(|c| resolve(&c.0)).collect::<Result<_, _>>()?,
+            pad_active: match raw.extra.get("pad_active") {
+                Some(c) => resolve(&c.0)?,
+                None => resolve(&raw.accent.0)?,
+            },
+            pad_hotkey: match raw.extra.get("pad_hotkey") {
+                Some(c) => resolve(&c.0)?,
+                None => Color::parse("#f5a623").unwrap_or_default(),
+            },
         };
         if self.colors.tile_palette.is_empty() {
             self.colors.tile_palette = vec![self.colors.accent];

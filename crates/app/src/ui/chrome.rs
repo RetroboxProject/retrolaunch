@@ -1,13 +1,13 @@
 //! Top and bottom bars: pills with tabs, clock, dock and help.
 
-use super::{Ui, View};
+use super::{lerp_to, Ui, View};
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
 use retrolaunch_core::nav::{DockItem, Focus, Hit, MenuKind, Model, Tab};
 use retrolaunch_core::ViewStyle;
 
 impl Ui {
-    pub(super) fn top_bar(&mut self, g: &mut Gfx, bar: Rect, model: &Model, v: &View) {
+    pub(super) fn top_bar(&mut self, g: &mut Gfx, bar: Rect, model: &Model, v: &View, dt: f32) {
         let (k, c) = (self.k, self.theme.colors.clone());
         // Left pill: tabs.
         let tabs = [(Tab::Dashboard, "Dashboard", Icon::Dashboard), (Tab::Gaming, "Gaming", Icon::Gamepad)];
@@ -29,20 +29,31 @@ impl Ui {
             x += w;
         }
 
-        // Right pill: gamepad + clock.
+        // Right pill: one activity icon per player's gamepad, then the clock.
+        // Each icon is dimmed, lights up while that pad is held, and changes
+        // color while its HOTKEY is held (as in EmulationStation).
         let now = chrono::Local::now().format("%H:%M").to_string();
         let tw = g.text_width(&now, FontId::Bold, 18.0 * k);
-        let pad_name = v.pad.map(|n| g.ellipsize(n, FontId::Regular, 13.0 * k, 190.0 * k));
-        let pad_w = pad_name.as_ref().map_or(0.0, |n| g.text_width(n, FontId::Regular, 13.0 * k) + 34.0 * k);
-        let w = tw + pad_w + 36.0 * k;
+        let n = v.pad_activity.len();
+        self.pad_glow.resize(n, (0.0, 0.0));
+        let (icon, gap) = (20.0 * k, 7.0 * k);
+        let pads_w = if n == 0 { 0.0 } else { n as f32 * (icon + gap) + 8.0 * k };
+        let w = tw + pads_w + 36.0 * k;
         let pill = Rect::new(bar.right() - w, bar.y, w, bar.h);
         self.card(g, pill, bar.h / 2.0, c.surface);
         let mut x = pill.x + 18.0 * k;
-        if let Some(n) = pad_name {
-            g.icon(Icon::Gamepad, Rect::from_center(pt(x + 9.0 * k, pill.center().y), 18.0 * k, 18.0 * k), c.text_dim);
-            g.text_anchored(&n, FontId::Regular, 13.0 * k, c.text_dim, pt(x + 26.0 * k, pill.center().y), 0.0, 0.5);
-            x += pad_w;
+        for (i, (held, hot)) in v.pad_activity.iter().enumerate() {
+            let target = (if *held { 1.0 } else { 0.0 }, if *hot { 1.0 } else { 0.0 });
+            let glow = &mut self.pad_glow[i];
+            lerp_to(&mut glow.0, target.0, dt * 2.0);
+            lerp_to(&mut glow.1, target.1, dt * 2.0);
+            let idle = c.text_dim.with_alpha_mul(0.55);
+            let lit = c.pad_active.lerp(c.pad_hotkey, glow.1);
+            let color = idle.lerp(lit, glow.0.max(glow.1));
+            g.icon(Icon::Gamepad, Rect::from_center(pt(x + icon / 2.0, pill.center().y), icon, icon), color);
+            x += icon + gap;
         }
+        x += if n == 0 { 0.0 } else { 8.0 * k };
         g.text_anchored(&now, FontId::Bold, 18.0 * k, c.text, pt(x, pill.center().y), 0.0, 0.5);
     }
 

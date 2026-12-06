@@ -542,6 +542,7 @@ pub fn run() -> Result<(), String> {
         st.tick_overlay(dt, &mut pads);
         gfx.begin_frame();
         let power = st.platform.power_actions();
+        let pad_activity = pads.activity();
         let playing = st.running.as_ref().map(|r| format!("Playing «{}»…", r.name));
         let view = View {
             systems: &st.systems,
@@ -552,7 +553,7 @@ pub fn run() -> Result<(), String> {
             loading,
             error: st.scan_error.as_deref(),
             toast: playing.as_deref().or_else(|| st.toast.as_ref().map(|(t, _)| t.as_str())),
-            pad: pads.name.as_deref(),
+            pad_activity: &pad_activity,
             pads: &st.pad_entries,
             overlay: st.overlay.as_ref(),
             identify: st.identify.map(|(i, _)| i),

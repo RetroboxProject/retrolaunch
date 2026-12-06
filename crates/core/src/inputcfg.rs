@@ -5,10 +5,11 @@
 use crate::input::Button;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-/// Axis magnitude (SDL range ±32767) above which an axis counts as pressed.
-pub const AXIS_ACTIVE: i32 = 16000;
-/// Larger magnitude needed to *capture* an axis while mapping (avoids drift).
-pub const AXIS_CAPTURE: i32 = 22000;
+/// Axis magnitude (SDL range ±32767) above which an axis counts as pressed or
+/// can be captured while mapping: the dead zone EmulationStation uses.
+pub const AXIS_ACTIVE: i32 = 23000;
+/// Same threshold when capturing an axis in the mapper.
+pub const AXIS_CAPTURE: i32 = AXIS_ACTIVE;
 
 /// Physical source of an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
