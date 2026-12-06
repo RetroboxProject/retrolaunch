@@ -7,4 +7,5 @@ edition.workspace = true
 roxmltree = "0.21.2"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_yaml_ng = "0.10.0"
+thiserror = "2.0.21"
 toml = "1.2.3"

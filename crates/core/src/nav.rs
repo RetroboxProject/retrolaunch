@@ -49,6 +49,8 @@ pub enum MenuKind {
     GameOptions,
     Settings,
     SystemSort,
+    /// Gamepad list (Settings → Controllers).
+    Controllers,
     Apps,
     Power,
     ConfirmPower(PowerAction),
@@ -72,6 +74,8 @@ pub enum MenuAction {
     CycleTheme,
     SetSystemSort(SortKey),
     ToggleRetrobox,
+    ConfigurePad(u32),
+    ConfigureKeyboard,
     /// Cycle the emulator/core override (per game or per whole system).
     CycleEmulator { per_game: bool },
     Power(PowerAction),
@@ -128,6 +132,9 @@ pub enum Effect {
     Launch { system: usize, game: usize },
     Power(PowerAction),
     Rescan,
+    /// Open the mapping screen of a joystick (SDL instance id).
+    ConfigurePad(u32),
+    ConfigureKeyboard,
     SaveConfig,
     SaveFavorites,
     Toast(String),
@@ -140,6 +147,23 @@ pub struct ThemeEntry {
     pub name: String,
 }
 
+/// How a connected joystick's bindings were obtained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadStatus {
+    Configured,
+    /// Derived from the SDL controller database; not saved.
+    Auto,
+    Unconfigured,
+}
+
+/// A connected joystick as shown in the Controllers menu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PadEntry {
+    pub instance: u32,
+    pub name: String,
+    pub status: PadStatus,
+}
+
 /// Read-only data used to build menus.
 pub struct MenuEnv<'a> {
     pub config: &'a Config,
@@ -147,6 +171,7 @@ pub struct MenuEnv<'a> {
     pub retrobox: bool,
     pub themes: &'a [ThemeEntry],
     pub systems: &'a [System],
+    pub pads: &'a [PadEntry],
 }
 
 /// What the model needs from the outside on each press.
@@ -156,6 +181,7 @@ pub struct Ctx<'a> {
     pub power: &'a [PowerAction],
     pub retrobox_available: bool,
     pub themes: &'a [ThemeEntry],
+    pub pads: &'a [PadEntry],
     /// Seed for "random game" (X).
     pub seed: u64,
 }
@@ -442,6 +468,7 @@ impl Model {
             MenuKind::GameOptions => "OPTIONS".into(),
             MenuKind::Settings => "SETTINGS".into(),
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
+            MenuKind::Controllers => "CONTROLLERS".into(),
             MenuKind::Apps => "APPLICATIONS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
@@ -474,7 +501,8 @@ impl Model {
                         ToggleRetrobox,
                     ));
                 }
-                v.push(MenuItem::new("Network, Bluetooth, gamepads, display, audio… (pending)", Nothing));
+                v.push(MenuItem::new("Controllers", Open(MenuKind::Controllers)));
+                v.push(MenuItem::new("Network, Bluetooth, display, audio… (pending)", Nothing));
                 v
             }
             MenuKind::GameOptions => {
@@ -508,6 +536,25 @@ impl Model {
                 }
                 v
             }
+            MenuKind::Controllers => {
+                let mut v: Vec<MenuItem> = env
+                    .pads
+                    .iter()
+                    .map(|p| {
+                        let st = match p.status {
+                            PadStatus::Configured => "Configured",
+                            PadStatus::Auto => "Auto (SDL)",
+                            PadStatus::Unconfigured => "Not configured",
+                        };
+                        MenuItem::with(p.name.clone(), st, ConfigurePad(p.instance))
+                    })
+                    .collect();
+                if v.is_empty() {
+                    v.push(MenuItem::new("(no controllers connected)", Nothing));
+                }
+                v.push(MenuItem::new("Keyboard", ConfigureKeyboard));
+                v
+            }
             MenuKind::SystemSort => SortKey::ALL
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
@@ -523,7 +570,7 @@ impl Model {
 
     fn handle_menu(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         let Some(top) = self.menus.last().copied() else { return };
-        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems };
+        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads };
         let items = self.menu_items(top.kind, &env);
         let n = items.len().max(1);
         match b {
@@ -616,6 +663,14 @@ impl Model {
                 };
                 fx.push(Effect::SaveConfig);
             }
+            MenuAction::ConfigurePad(i) => {
+                self.menus.clear();
+                fx.push(Effect::ConfigurePad(i));
+            }
+            MenuAction::ConfigureKeyboard => {
+                self.menus.clear();
+                fx.push(Effect::ConfigureKeyboard);
+            }
             MenuAction::Power(a) => {
                 self.menus.clear();
                 fx.push(Effect::Power(a));
@@ -655,7 +710,7 @@ mod tests {
         fn press(&mut self, bs: &[Button]) -> Vec<Effect> {
             let mut all = vec![];
             for &b in bs {
-                let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], seed: 1 };
+                let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], pads: &[], seed: 1 };
                 all.extend(self.model.handle(b, &mut ctx));
             }
             all
@@ -799,7 +854,7 @@ mod tests {
         let mut f = Fx::new();
         let themes = vec![ThemeEntry { id: "light".into(), name: "Light".into() }, ThemeEntry { id: "dark".into(), name: "Dark".into() }];
         f.config.theme = "dark".into();
-        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &themes, seed: 0 };
+        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &themes, pads: &[], seed: 0 };
         f.model.handle(Button::Start, &mut ctx);
         f.model.handle(Button::A, &mut ctx); // Ajustes
         let fx = f.model.handle(Button::A, &mut ctx); // Tema
@@ -811,7 +866,7 @@ mod tests {
     fn mouse_select_then_activate() {
         let mut f = Fx::new();
         f.press(&[PageDown]);
-        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &[], seed: 0 };
+        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &[], pads: &[], seed: 0 };
         assert!(f.model.pointer(Hit::System(1), &mut ctx).is_empty());
         assert!(f.model.games.is_none());
         f.model.pointer(Hit::System(1), &mut ctx);

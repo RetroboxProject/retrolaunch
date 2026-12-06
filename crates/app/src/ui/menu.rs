@@ -11,7 +11,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, c.overlay);
         let Some(top) = model.menus.last() else { return };
-        let env = MenuEnv { config: v.config, power: v.power, retrobox: v.retrobox, themes: v.themes, systems: v.systems };
+        let env = MenuEnv { config: v.config, power: v.power, retrobox: v.retrobox, themes: v.themes, systems: v.systems, pads: v.pads };
         let items = model.menu_items(top.kind, &env);
         let row_h = 50.0 * k;
         let w = (640.0 * k).min(screen.w - 40.0 * k);

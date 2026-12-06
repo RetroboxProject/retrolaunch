@@ -1,21 +1,20 @@
-//! SDL2 input → logical `retrolaunch-core` buttons. Keyboard, gamepad
-//! (SDL_GameController, with its own key repeat), wheel and mouse.
+//! SDL2 input → logical `retrolaunch-core` buttons. Keyboard, joysticks
+//! (raw SDL joystick API driven by `es_input.cfg`, like EmulationStation, with
+//! its own key repeat), wheel and mouse.
 
 use crate::geom::{pt, Pt};
-use retrolaunch_core::Button;
-use sdl2::controller::{Axis, Button as CB, GameController};
+use retrolaunch_core::input::Button;
+use retrolaunch_core::inputcfg::{self, BindKind, DeviceId, InputConfig, InputConfigs, RawEvent, Translator};
+use retrolaunch_core::launch::PadInfo;
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
 use sdl2::{GameControllerSubsystem, JoystickSubsystem};
-use retrolaunch_core::launch::PadInfo;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 const REPEAT_DELAY: Duration = Duration::from_millis(380);
 const REPEAT_RATE: Duration = Duration::from_millis(85);
-const STICK: i16 = 19000;
-const TRIGGER: i16 = 16000;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Input {
@@ -26,18 +25,50 @@ pub enum Input {
     Resized,
     /// Window gained (`true`) or lost (`false`) keyboard focus.
     Focus(bool),
+    /// Raw device event, used by the mapping screens.
+    Raw(RawEvent),
+    /// A button was pressed on a joystick (SDL instance id) that has no
+    /// configuration. Never produced by the keyboard.
+    Unconfigured(u32),
     Quit,
+}
+
+/// Where a joystick's bindings come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    /// An entry of `es_input.cfg`.
+    File,
+    /// Derived from the SDL game controller database.
+    Sdl,
+    None,
+}
+
+struct Pad {
+    _joy: sdl2::joystick::Joystick,
+    info: PadInfo,
+    cfg: Option<InputConfig>,
+    source: Source,
+}
+
+/// What the settings menu needs to know about a connected joystick.
+#[derive(Debug, Clone)]
+pub struct PadSummary {
+    pub instance: u32,
+    pub name: String,
+    pub source: Source,
 }
 
 pub struct Pads {
     sub: GameControllerSubsystem,
     joy: JoystickSubsystem,
-    /// Launch info of each connected controller, keyed by instance id.
-    infos: Vec<(u32, PadInfo)>,
-    open: HashMap<u32, GameController>,
+    pads: Vec<(u32, Pad)>,
+    configs: InputConfigs,
+    translator: Translator,
+    keymap: HashMap<i64, Button>,
     held: HashMap<Button, Instant>,
-    stick: [Option<Button>; 2],
-    trig: [bool; 2],
+    dismissed: HashSet<u32>,
+    /// While `true` (a mapping screen is open) devices only emit raw events.
+    pub capture: bool,
     pub name: Option<String>,
 }
 
@@ -45,41 +76,133 @@ fn repeats(b: Button) -> bool {
     matches!(b, Button::Up | Button::Down | Button::Left | Button::Right | Button::PageUp | Button::PageDown)
 }
 
+fn default_keys() -> Vec<(i64, Button)> {
+    [
+        (Keycode::Up, Button::Up),
+        (Keycode::Down, Button::Down),
+        (Keycode::Left, Button::Left),
+        (Keycode::Right, Button::Right),
+        (Keycode::Return, Button::A),
+        (Keycode::KpEnter, Button::A),
+        (Keycode::Escape, Button::B),
+        (Keycode::Backspace, Button::B),
+        (Keycode::X, Button::X),
+        (Keycode::Y, Button::Y),
+        (Keycode::F1, Button::Start),
+        (Keycode::M, Button::Start),
+        (Keycode::Tab, Button::Select),
+        (Keycode::Space, Button::Select),
+        (Keycode::PageUp, Button::PageUp),
+        (Keycode::Q, Button::PageUp),
+        (Keycode::PageDown, Button::PageDown),
+        (Keycode::E, Button::PageDown),
+        (Keycode::Home, Button::L2),
+        (Keycode::End, Button::R2),
+    ]
+    .into_iter()
+    .map(|(k, b)| (i64::from(k.into_i32()), b))
+    .collect()
+}
+
 impl Pads {
-    pub fn new(sub: GameControllerSubsystem, joy: JoystickSubsystem, extra_mappings: Option<&std::path::Path>) -> Self {
-        if let Some(p) = extra_mappings.filter(|p| p.is_file()) {
-            let _ = sub.load_mappings(p);
-        }
-        let mut s = Self { sub, joy, infos: Vec::new(), open: HashMap::new(), held: HashMap::new(), stick: [None, None], trig: [false, false], name: None };
-        for i in 0..s.sub.num_joysticks().unwrap_or(0) {
+    pub fn new(sub: GameControllerSubsystem, joy: JoystickSubsystem, configs: InputConfigs) -> Self {
+        let keymap = inputcfg::keyboard_map(&default_keys(), configs.keyboard());
+        let mut s = Self {
+            sub,
+            joy,
+            pads: Vec::new(),
+            configs,
+            translator: Translator::default(),
+            keymap,
+            held: HashMap::new(),
+            dismissed: HashSet::new(),
+            capture: false,
+            name: None,
+        };
+        for i in 0..s.joy.num_joysticks().unwrap_or(0) {
             s.add(i);
         }
         s
     }
 
-    fn add(&mut self, index: u32) {
-        if !self.sub.is_game_controller(index) {
-            return;
+    /// Resolves a joystick's bindings: `es_input.cfg`, else the SDL database.
+    fn resolve(&self, name: &str, guid: &str, raw_guid: sdl2::joystick::Guid) -> (Option<InputConfig>, Source) {
+        if let Some(c) = self.configs.find_joystick(guid) {
+            return (Some(c.clone()), Source::File);
         }
-        if let Ok(c) = self.sub.open(index) {
-            self.name = Some(c.name());
-            let mut info = PadInfo { index, name: c.name(), ..PadInfo::default() };
-            if let Ok(g) = self.joy.device_guid(index) {
-                info.guid = g.string();
+        if let Ok(mapping) = self.sub.mapping_for_guid(raw_guid) {
+            if let Some(c) = inputcfg::from_sdl_mapping(name, guid, &mapping) {
+                return (Some(c), Source::Sdl);
             }
-            if let Ok(j) = self.joy.open(index) {
-                info.buttons = j.num_buttons() as i32;
-                info.hats = j.num_hats() as i32;
-                info.axes = j.num_axes() as i32;
+        }
+        (None, Source::None)
+    }
+
+    fn add(&mut self, index: u32) {
+        let Ok(joy) = self.joy.open(index) else { return };
+        let Ok(raw_guid) = self.joy.device_guid(index) else { return };
+        let guid = raw_guid.string();
+        let name = joy.name();
+        let (cfg, source) = self.resolve(&name, &guid, raw_guid);
+        let info = PadInfo {
+            index,
+            guid,
+            name: name.clone(),
+            devicepath: None,
+            buttons: joy.num_buttons() as i32,
+            hats: joy.num_hats() as i32,
+            axes: joy.num_axes() as i32,
+        };
+        self.name = Some(name);
+        self.pads.push((joy.instance_id(), Pad { _joy: joy, info, cfg, source }));
+    }
+
+    /// Launch info of each connected joystick (player 1 first).
+    pub fn pad_infos(&self) -> Vec<PadInfo> {
+        self.pads.iter().map(|(_, p)| p.info.clone()).collect()
+    }
+
+    pub fn summaries(&self) -> Vec<PadSummary> {
+        self.pads
+            .iter()
+            .map(|(i, p)| PadSummary { instance: *i, name: p.info.name.clone(), source: p.source })
+            .collect()
+    }
+
+    pub fn info(&self, instance: u32) -> Option<(String, String)> {
+        self.pads.iter().find(|(i, _)| *i == instance).map(|(_, p)| (p.info.name.clone(), p.info.guid.clone()))
+    }
+
+    pub fn configs(&self) -> &InputConfigs {
+        &self.configs
+    }
+
+    /// Stores a freshly mapped device and applies it right away.
+    pub fn set_config(&mut self, cfg: InputConfig) {
+        self.configs.upsert(cfg);
+        self.reload();
+    }
+
+    /// Re-resolves every device and the keyboard map after configs changed.
+    pub fn reload(&mut self) {
+        self.keymap = inputcfg::keyboard_map(&default_keys(), self.configs.keyboard());
+        self.translator.reset_all();
+        self.held.clear();
+        let guids: Vec<(u32, u32)> = self.pads.iter().map(|(i, p)| (*i, p.info.index)).collect();
+        for (inst, index) in guids {
+            let Ok(raw_guid) = self.joy.device_guid(index) else { continue };
+            let name = self.pads.iter().find(|(i, _)| *i == inst).map(|(_, p)| p.info.name.clone()).unwrap_or_default();
+            let (cfg, source) = self.resolve(&name, &raw_guid.string(), raw_guid);
+            if let Some((_, p)) = self.pads.iter_mut().find(|(i, _)| *i == inst) {
+                p.cfg = cfg;
+                p.source = source;
             }
-            self.infos.push((c.instance_id(), info));
-            self.open.insert(c.instance_id(), c);
         }
     }
 
-    /// Connected controllers in connection order (player 1 first).
-    pub fn pad_infos(&self) -> Vec<PadInfo> {
-        self.infos.iter().map(|(_, i)| i.clone()).collect()
+    /// Don't offer the detection popup again for this device in this session.
+    pub fn dismiss(&mut self, instance: u32) {
+        self.dismissed.insert(instance);
     }
 
     fn press(&mut self, b: Button, out: &mut Vec<Input>) {
@@ -89,48 +212,54 @@ impl Pads {
         }
     }
 
-    fn set_axis(&mut self, slot: usize, dir: Option<Button>, out: &mut Vec<Input>) {
-        if self.stick[slot] == dir {
+    fn joy_event(&mut self, ev: RawEvent, out: &mut Vec<Input>) {
+        out.push(Input::Raw(ev));
+        let DeviceId::Joystick(inst) = ev.device else { return };
+        let Some((_, pad)) = self.pads.iter().find(|(i, _)| *i == inst) else { return };
+        let Some(cfg) = pad.cfg.clone() else {
+            if !self.dismissed.contains(&inst) && inputcfg::Binding::capture(&ev).is_some() {
+                out.push(Input::Unconfigured(inst));
+            }
+            return;
+        };
+        if self.capture {
             return;
         }
-        if let Some(old) = self.stick[slot] {
-            self.held.remove(&old);
+        for (name, pressed) in self.translator.feed(&cfg, ev) {
+            let Some(b) = inputcfg::nav_button(&name) else { continue };
+            if pressed {
+                self.press(b, out);
+            } else {
+                self.held.remove(&b);
+            }
         }
-        if let Some(new) = dir {
-            self.press(new, out);
-        }
-        self.stick[slot] = dir;
     }
 
     pub fn handle(&mut self, e: &Event, out: &mut Vec<Input>) {
+        let joy = |which: u32, kind: BindKind, id: i64, value: i32| RawEvent { device: DeviceId::Joystick(which), kind, id, value };
         match e {
             Event::Quit { .. } => out.push(Input::Quit),
             Event::Window { win_event: sdl2::event::WindowEvent::SizeChanged(..), .. } => out.push(Input::Resized),
             Event::Window { win_event: sdl2::event::WindowEvent::FocusGained, .. } => out.push(Input::Focus(true)),
             Event::Window { win_event: sdl2::event::WindowEvent::FocusLost, .. } => {
                 self.held.clear();
+                self.translator.reset_all();
                 out.push(Input::Focus(false));
             }
-            Event::KeyDown { keycode: Some(k), .. } => {
-                let b = match *k {
-                    Keycode::Up => Button::Up,
-                    Keycode::Down => Button::Down,
-                    Keycode::Left => Button::Left,
-                    Keycode::Right => Button::Right,
-                    Keycode::Return | Keycode::KpEnter => Button::A,
-                    Keycode::Escape | Keycode::Backspace => Button::B,
-                    Keycode::X => Button::X,
-                    Keycode::Y => Button::Y,
-                    Keycode::F1 | Keycode::M => Button::Start,
-                    Keycode::Tab | Keycode::Space => Button::Select,
-                    Keycode::PageUp | Keycode::Q => Button::PageUp,
-                    Keycode::PageDown | Keycode::E => Button::PageDown,
-                    Keycode::Home => Button::L2,
-                    Keycode::End => Button::R2,
-                    Keycode::F11 => return out.push(Input::ToggleFullscreen),
-                    _ => return,
-                };
-                out.push(Input::Button(b));
+            Event::KeyDown { keycode: Some(k), repeat, .. } => {
+                let id = i64::from(k.into_i32());
+                if !*repeat {
+                    out.push(Input::Raw(RawEvent { device: DeviceId::Keyboard, kind: BindKind::Key, id, value: 1 }));
+                }
+                if *k == Keycode::F11 {
+                    return out.push(Input::ToggleFullscreen);
+                }
+                if let (false, Some(b)) = (self.capture, self.keymap.get(&id)) {
+                    out.push(Input::Button(*b));
+                }
+            }
+            Event::KeyUp { keycode: Some(k), .. } => {
+                out.push(Input::Raw(RawEvent { device: DeviceId::Keyboard, kind: BindKind::Key, id: i64::from(k.into_i32()), value: 0 }));
             }
             Event::MouseWheel { x, y, .. } => {
                 if y.abs() >= x.abs() {
@@ -143,68 +272,31 @@ impl Pads {
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => out.push(Input::Click(pt(*x as f32, *y as f32))),
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } => out.push(Input::Button(Button::B)),
-            Event::ControllerDeviceAdded { which, .. } => self.add(*which),
-            Event::ControllerDeviceRemoved { which, .. } => {
-                self.open.remove(&(*which as u32));
-                self.infos.retain(|(id, _)| *id != *which as u32);
+            Event::JoyDeviceAdded { which, .. } => self.add(*which),
+            Event::JoyDeviceRemoved { which, .. } => {
+                self.pads.retain(|(i, _)| i != which);
+                self.translator.reset(DeviceId::Joystick(*which));
                 self.held.clear();
-                self.name = self.open.values().next().map(|c| c.name());
+                self.name = self.pads.last().map(|(_, p)| p.info.name.clone());
             }
-            Event::ControllerButtonDown { button, .. } => {
-                let b = match button {
-                    CB::DPadUp => Button::Up,
-                    CB::DPadDown => Button::Down,
-                    CB::DPadLeft => Button::Left,
-                    CB::DPadRight => Button::Right,
-                    CB::A => Button::A,
-                    CB::B => Button::B,
-                    CB::X => Button::X,
-                    CB::Y => Button::Y,
-                    CB::Start => Button::Start,
-                    CB::Back => Button::Select,
-                    CB::LeftShoulder => Button::PageUp,
-                    CB::RightShoulder => Button::PageDown,
-                    _ => return,
-                };
-                self.press(b, out);
+            Event::JoyButtonDown { which, button_idx, .. } => self.joy_event(joy(*which, BindKind::Button, *button_idx as i64, 1), out),
+            Event::JoyButtonUp { which, button_idx, .. } => self.joy_event(joy(*which, BindKind::Button, *button_idx as i64, 0), out),
+            Event::JoyHatMotion { which, hat_idx, state, .. } => {
+                self.joy_event(joy(*which, BindKind::Hat, *hat_idx as i64, state.to_raw() as i32), out)
             }
-            Event::ControllerButtonUp { button, .. } => {
-                let b = match button {
-                    CB::DPadUp => Button::Up,
-                    CB::DPadDown => Button::Down,
-                    CB::DPadLeft => Button::Left,
-                    CB::DPadRight => Button::Right,
-                    CB::LeftShoulder => Button::PageUp,
-                    CB::RightShoulder => Button::PageDown,
-                    _ => return,
-                };
-                self.held.remove(&b);
+            Event::JoyAxisMotion { which, axis_idx, value, .. } => {
+                self.joy_event(joy(*which, BindKind::Axis, *axis_idx as i64, *value as i32), out)
             }
-            Event::ControllerAxisMotion { axis, value, .. } => match axis {
-                Axis::LeftX => {
-                    let d = (*value > STICK).then_some(Button::Right).or((*value < -STICK).then_some(Button::Left));
-                    self.set_axis(0, d, out);
-                }
-                Axis::LeftY => {
-                    let d = (*value > STICK).then_some(Button::Down).or((*value < -STICK).then_some(Button::Up));
-                    self.set_axis(1, d, out);
-                }
-                Axis::TriggerLeft | Axis::TriggerRight => {
-                    let i = (*axis == Axis::TriggerRight) as usize;
-                    let down = *value > TRIGGER;
-                    if down && !self.trig[i] {
-                        out.push(Input::Button(if i == 0 { Button::L2 } else { Button::R2 }));
-                    }
-                    self.trig[i] = down;
-                }
-                _ => {}
-            },
             _ => {}
         }
     }
 
-    /// Repeticiones de d-pad/stick/hombros mantenidos.
+    /// Repeats of held d-pad/stick/shoulder inputs.
     pub fn repeats(&mut self, out: &mut Vec<Input>) {
+        if self.capture {
+            self.held.clear();
+            return;
+        }
         let now = Instant::now();
         for (b, next) in self.held.iter_mut() {
             while now >= *next {

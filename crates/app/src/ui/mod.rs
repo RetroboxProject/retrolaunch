@@ -4,6 +4,7 @@
 mod chrome;
 mod games;
 mod menu;
+pub mod overlay;
 mod systems;
 
 use crate::geom::{pt, Rect};
@@ -20,6 +21,8 @@ pub struct View<'a> {
     pub power: &'a [PowerAction],
     pub retrobox: bool,
     pub themes: &'a [ThemeEntry],
+    pub pads: &'a [retrolaunch_core::nav::PadEntry],
+    pub overlay: Option<&'a overlay::Overlay>,
     pub loading: bool,
     pub error: Option<&'a str>,
     pub toast: Option<&'a str>,
@@ -90,6 +93,9 @@ impl Ui {
         self.bottom_bar(g, bottom, model, v);
         if !model.menus.is_empty() {
             self.menu(g, screen, model, v);
+        }
+        if let Some(o) = v.overlay {
+            self.overlay(g, screen, o);
         }
         if let Some(t) = v.toast {
             let tw = g.text_width(t, FontId::Regular, 17.0 * k).min(screen.w * 0.8);

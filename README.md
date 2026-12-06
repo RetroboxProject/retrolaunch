@@ -20,7 +20,7 @@ Themes: see `docs/themes.md`. Bundled font: Noto Sans (SIL OFL), see `crates/app
 Run: `cargo run -- [--fullscreen] [roms_path]` (defaults to `/var/penguintb/juegos/roms`,
 configurable in `~/.config/retrolaunch/config.toml`).
 
-Controls: d-pad/stick/arrows · A/Enter · B/Esc · X · Y · Start/F1 · Select/Tab · L1,R1/Q,E or PageUp,PageDown · L2,R2/Home,End · F11 fullscreen · wheel and click.
+Controls (gamepads follow `es_input.cfg`, so ES's `a` is the east button): d-pad/stick/arrows · A/Enter · B/Esc · X · Y · Start/F1 · Select/Tab · L1,R1/Q,E or PageUp,PageDown · L2,R2/Home,End · F11 fullscreen · wheel and click.
 
 UI tests without a gamepad (debug builds only): `RL_SCRIPT="PageDown,A,shot=/tmp/a.png,quit" cargo run`.
 
@@ -34,3 +34,13 @@ launches with `retrobox-launch -system … -rom … -pNindex/guid/name/devicepat
 game options menu (stored in `[emulator_overrides]`: `snes = "libretro/snes9x"`,
 `"snes:Game.sfc" = "ares/snes"`). Without Retrobox, set `launch_command` in
 `config.toml` (placeholders `%ROM%`, `%SYSTEM%`, `%BASENAME%`).
+
+## Controller setup
+
+Gamepads are read through the raw SDL joystick API and mapped with EmulationStation's
+`es_input.cfg` (the file of Retrobox's EmulationStation when integrated, otherwise
+`<config>/es_input.cfg`), so both frontends share one setup. Unknown devices fall back to
+the SDL game controller database. If a joystick has no configuration, pressing a button on it
+opens the "hold a button to configure" popup (never triggered by the keyboard), followed by
+the input-by-input mapper (hold an input to skip it). Settings → Controllers lets you remap
+any gamepad or the keyboard.

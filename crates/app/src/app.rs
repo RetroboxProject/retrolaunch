@@ -2,7 +2,11 @@
 
 use crate::gfx::Gfx;
 use crate::input::{Input, Pads};
+use crate::ui::overlay::Overlay;
 use crate::ui::{Ui, View};
+use retrolaunch_core::inputcfg::{DeviceId, DeviceKind, InputConfigs};
+use retrolaunch_core::mapper::{Detect, Mapper};
+use retrolaunch_core::nav::{PadEntry, PadStatus};
 use retrolaunch_core::favorites;
 use retrolaunch_core::nav::{Ctx, Effect, Model, ThemeEntry};
 use retrolaunch_core::platform::Platform;
@@ -46,9 +50,101 @@ struct State {
     raise: bool,
     /// 0 = fully visible, 1 = fully black (animated).
     dim: f32,
+    /// Mapping popup/screen currently on top of everything.
+    overlay: Option<Overlay>,
+    /// `es_input.cfg` location (Retrobox's own file when integrated).
+    input_cfg_path: std::path::PathBuf,
+    pad_entries: Vec<PadEntry>,
+    /// Mapping requested from the menu: `Some(instance)` for a joystick, `None` for the keyboard.
+    want_config: Option<Option<u32>>,
+}
+
+/// Writes `es_input.cfg` atomically, keeping a one-time backup of the original.
+fn save_input_cfg(path: &std::path::Path, cfgs: &InputConfigs) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let backup = path.with_extension("cfg.retrolaunch.bak");
+    if path.is_file() && !backup.exists() {
+        std::fs::copy(path, &backup)?;
+    }
+    let tmp = path.with_extension("cfg.tmp");
+    std::fs::write(&tmp, cfgs.to_xml())?;
+    std::fs::rename(tmp, path)
 }
 
 impl State {
+    fn close_overlay(&mut self, pads: &mut Pads) {
+        if let Some(Overlay::Detect(d)) = &self.overlay {
+            if let DeviceId::Joystick(i) = d.device {
+                pads.dismiss(i);
+            }
+        }
+        self.overlay = None;
+        pads.capture = false;
+    }
+
+    fn open_mapper(&mut self, pads: &mut Pads, target: Option<u32>) {
+        let m = match target {
+            Some(inst) => {
+                let Some((name, guid)) = pads.info(inst) else { return };
+                Mapper::new(DeviceId::Joystick(inst), DeviceKind::Joystick, &name, &guid)
+            }
+            None => Mapper::new(DeviceId::Keyboard, DeviceKind::Keyboard, "Keyboard", "-1"),
+        };
+        pads.capture = true;
+        self.overlay = Some(Overlay::Mapper(m));
+    }
+
+    /// Routes a raw event to the open overlay. Escape cancels; the keyboard
+    /// can never trigger or feed the detection popup.
+    fn overlay_raw(&mut self, ev: retrolaunch_core::inputcfg::RawEvent, pads: &mut Pads) {
+        use retrolaunch_core::inputcfg::BindKind;
+        let escape = ev.kind == BindKind::Key && ev.value == 1 && ev.id == 27;
+        match &mut self.overlay {
+            Some(Overlay::Detect(d)) => {
+                if escape {
+                    self.close_overlay(pads);
+                } else {
+                    d.feed(&ev);
+                }
+            }
+            Some(Overlay::Mapper(m)) => {
+                if escape && m.kind == DeviceKind::Joystick {
+                    self.close_overlay(pads);
+                } else {
+                    m.feed(&ev);
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Advances the overlay timers; finishes mapping when complete.
+    fn tick_overlay(&mut self, dt: f32, pads: &mut Pads) {
+        match &mut self.overlay {
+            Some(Overlay::Detect(d)) => {
+                if d.tick(dt) {
+                    let (dev, name, guid) = (d.device, d.name.clone(), d.guid.clone());
+                    self.overlay = Some(Overlay::Mapper(Mapper::new(dev, DeviceKind::Joystick, &name, &guid)));
+                }
+            }
+            Some(Overlay::Mapper(m)) => {
+                m.tick(dt);
+                if m.is_finished() {
+                    let Some(Overlay::Mapper(m)) = self.overlay.take() else { return };
+                    pads.capture = false;
+                    pads.set_config(m.into_config());
+                    match save_input_cfg(&self.input_cfg_path, pads.configs()) {
+                        Ok(()) => self.toast("Controller configuration saved"),
+                        Err(e) => self.toast(format!("Could not save {}: {e}", self.input_cfg_path.display())),
+                    }
+                }
+            }
+            None => {}
+        }
+    }
+
     fn retrobox_active(&self) -> bool {
         self.install.is_some()
     }
@@ -134,7 +230,7 @@ impl State {
         let power = self.platform.power_actions();
         let active = self.retrobox_active();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, seed };
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, seed };
         let fx = self.model.handle(b, &mut ctx);
         self.apply(fx);
     }
@@ -142,7 +238,7 @@ impl State {
     fn click(&mut self, hit: retrolaunch_core::nav::Hit) {
         let power = self.platform.power_actions();
         let active = self.retrobox_active();
-        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, seed: 0 };
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, seed: 0 };
         let fx = self.model.pointer(hit, &mut ctx);
         self.apply(fx);
     }
@@ -159,6 +255,8 @@ impl State {
                     }
                 }
                 Effect::Rescan => self.rescan(),
+                Effect::ConfigurePad(i) => self.want_config = Some(Some(i)),
+                Effect::ConfigureKeyboard => self.want_config = Some(None),
                 Effect::SaveConfig => {
                     self.theme_dirty = true;
                     let _ = self.config.save(&self.config_path);
@@ -240,7 +338,17 @@ pub fn run() -> Result<(), String> {
     let (theme, err) = load_theme(&themes, &config.theme);
     let mut gfx = Gfx::new(canvas, font_bytes(&theme, &theme.fonts.regular, FONT_REGULAR), font_bytes(&theme, &theme.fonts.bold, FONT_BOLD))?;
     let mut ui = Ui::new(theme);
-    let mut pads = Pads::new(sdl.game_controller()?, sdl.joystick()?, Some(&dirs.config.join("gamecontrollerdb.txt")));
+    // Same file as Retrobox's EmulationStation when integrated, so both share one pad setup.
+    let es_cfg = retrobox_user.join("frontend/.emulationstation/es_input.cfg");
+    let input_cfg_path = if install.is_some() && es_cfg.parent().is_some_and(std::path::Path::is_dir) { es_cfg } else { dirs.config.join("es_input.cfg") };
+    let input_cfgs = match std::fs::read_to_string(&input_cfg_path) {
+        Ok(xml) => InputConfigs::parse(&xml).unwrap_or_else(|e| {
+            eprintln!("invalid {}: {e}", input_cfg_path.display());
+            InputConfigs::default()
+        }),
+        Err(_) => InputConfigs::default(),
+    };
+    let mut pads = Pads::new(sdl.game_controller()?, sdl.joystick()?, input_cfgs);
     let mut events = sdl.event_pump()?;
 
     let mut st = State {
@@ -265,6 +373,10 @@ pub fn run() -> Result<(), String> {
         focused: true,
         raise: false,
         dim: 0.0,
+        overlay: None,
+        input_cfg_path,
+        pad_entries: Vec::new(),
+        want_config: None,
     };
     if let Some(e) = err {
         st.toast(e);
@@ -274,6 +386,8 @@ pub fn run() -> Result<(), String> {
     #[cfg(debug_assertions)]
     let mut script = crate::devhook::Script::from_env();
     let mut last = Instant::now();
+    #[cfg(debug_assertions)]
+    let mut detect_shown = false;
 
     'main: loop {
         let mut inputs: Vec<Input> = Vec::new();
@@ -281,9 +395,29 @@ pub fn run() -> Result<(), String> {
             pads.handle(&e, &mut inputs);
         }
         pads.repeats(&mut inputs);
+        #[cfg(debug_assertions)]
+        if std::env::var_os("RL_DETECT").is_some() && !detect_shown {
+            detect_shown = true;
+            if let Some(p) = pads.summaries().first() {
+                inputs.push(Input::Unconfigured(p.instance));
+            }
+        }
         st.poll_scan();
         st.poll_running();
         st.pad_infos = pads.pad_infos();
+        st.pad_entries = pads
+            .summaries()
+            .into_iter()
+            .map(|p| PadEntry {
+                instance: p.instance,
+                name: p.name,
+                status: match p.source {
+                    crate::input::Source::File => PadStatus::Configured,
+                    crate::input::Source::Sdl => PadStatus::Auto,
+                    crate::input::Source::None => PadStatus::Unconfigured,
+                },
+            })
+            .collect();
         let loading = st.scan_rx.is_some();
 
         #[cfg(debug_assertions)]
@@ -297,7 +431,31 @@ pub fn run() -> Result<(), String> {
         }
 
         for i in inputs {
+            if st.overlay.is_some() {
+                match i {
+                    Input::Raw(ev) => {
+                        st.overlay_raw(ev, &mut pads);
+                        continue;
+                    }
+                    // Mouse right click (the only Button while capturing) cancels.
+                    Input::Button(_) => {
+                        st.close_overlay(&mut pads);
+                        continue;
+                    }
+                    Input::Click(_) | Input::Unconfigured(_) => continue,
+                    _ => {}
+                }
+            }
             match i {
+                Input::Raw(_) => {}
+                Input::Unconfigured(inst) => {
+                    if st.focused && st.overlay.is_none() {
+                        if let Some((name, guid)) = pads.info(inst) {
+                            pads.capture = true;
+                            st.overlay = Some(Overlay::Detect(Detect::new(DeviceId::Joystick(inst), &name, &guid)));
+                        }
+                    }
+                }
                 Input::Quit => break 'main,
                 Input::ToggleFullscreen => {
                     use sdl2::video::FullscreenType;
@@ -328,6 +486,9 @@ pub fn run() -> Result<(), String> {
                 _ => {}
             }
         }
+        if let Some(t) = st.want_config.take() {
+            st.open_mapper(&mut pads, t);
+        }
         if std::mem::take(&mut st.raise) {
             gfx.canvas.window_mut().raise();
         }
@@ -354,6 +515,7 @@ pub fn run() -> Result<(), String> {
         let now = Instant::now();
         let dt = (now - last).as_secs_f32().min(0.1);
         last = now;
+        st.tick_overlay(dt, &mut pads);
         gfx.begin_frame();
         let power = st.platform.power_actions();
         let playing = st.running.as_ref().map(|r| format!("Playing «{}»…", r.name));
@@ -367,6 +529,8 @@ pub fn run() -> Result<(), String> {
             error: st.scan_error.as_deref(),
             toast: playing.as_deref().or_else(|| st.toast.as_ref().map(|(t, _)| t.as_str())),
             pad: pads.name.as_deref(),
+            pads: &st.pad_entries,
+            overlay: st.overlay.as_ref(),
         };
         ui.draw(&mut gfx, &mut st.model, &view, dt);
         let target = if st.focused { 0.0 } else { 1.0 };
