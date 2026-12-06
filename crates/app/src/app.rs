@@ -7,10 +7,11 @@ use crate::ui::{Ui, View};
 use retrolaunch_core::inputcfg::{DeviceId, DeviceKind, InputConfigs};
 use retrolaunch_core::mapper::{Detect, Mapper};
 use retrolaunch_core::nav::{PadEntry, PadStatus};
+use retrolaunch_core::collections;
 use retrolaunch_core::favorites;
 use retrolaunch_core::nav::{Ctx, Effect, Model, ThemeEntry};
 use retrolaunch_core::platform::Platform;
-use retrolaunch_core::scanner::sort_systems;
+use retrolaunch_core::scanner::{self, sort_systems};
 use retrolaunch_core::launch::{self, PadInfo};
 use retrolaunch_core::retrobox::{self, Install};
 use retrolaunch_core::systems::SystemCatalog;
@@ -19,11 +20,18 @@ use std::sync::Arc;
 use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
 use retrolaunch_core::apps::AppEntry;
+use retrolaunch_core::features::{self, FeatureCatalog, Locations};
+use retrolaunch_core::featuresview::FeaturesView;
+use retrolaunch_core::nav::FeatureTarget;
+use retrolaunch_core::settings_file::{Scope, SettingsFile};
 use retrolaunch_core::services::windows::{self, Decision};
 use retrolaunch_core::services::{Capabilities, Domain, NetState, Reply, Request, Window};
 use retrolaunch_core::status::Battery;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
+
+/// How often the library folders are checked for changes.
+const LIBRARY_POLL: Duration = Duration::from_secs(8);
 
 /// How often the top bar re-reads the battery and the network.
 const STATUS_EVERY: Duration = Duration::from_secs(10);
@@ -37,13 +45,26 @@ const FONT_BOLD: &[u8] = include_bytes!("../assets/fonts/NotoSans-Bold.ttf");
 struct State {
     platform: CurrentPlatform,
     config: Config,
+    /// The configuration as last read or saved (drop-ins and runtime overrides included).
+    config_loaded: Config,
     config_path: std::path::PathBuf,
     favorites_path: std::path::PathBuf,
+    /// Custom lists (`custom-<name>.cfg`) and where they live.
+    lists: collections::Lists,
+    collections_dir: std::path::PathBuf,
     themes: Themes,
     theme_list: Vec<ThemeEntry>,
     systems: Vec<System>,
     scan_error: Option<String>,
-    scan_rx: Option<Receiver<std::io::Result<Vec<System>>>>,
+    scan_rx: Option<Receiver<(u64, std::io::Result<Vec<System>>)>>,
+    /// Where the user was when a refresh started, to put them back.
+    scan_place: Option<retrolaunch_core::nav::Place>,
+    /// A refresh the user did not ask for (files changed on disk): no loading screen.
+    scan_quiet: bool,
+    /// Fingerprint of the library at the last scan and the poll in flight.
+    library_stamp: u64,
+    stamp_rx: Option<Receiver<u64>>,
+    stamp_at: Instant,
     model: Model,
     toast: Option<(String, Instant)>,
     theme_dirty: bool,
@@ -91,6 +112,10 @@ struct State {
     /// Spawned app processes, reaped when they exit.
     app_children: Vec<std::process::Child>,
     app_flow: AppFlow,
+    /// Feature definitions (Retrobox's `emulator_options`), shader/decoration sets and where values are stored.
+    features: FeatureCatalog,
+    feature_locations: Locations,
+    feature_store: std::path::PathBuf,
 }
 
 /// Where an application request stands while the window list is being read.
@@ -208,7 +233,12 @@ impl State {
             self.toast("A game is already running".to_string());
             return;
         }
-        let (sys, g) = (&self.systems[system], &self.systems[system].games[game]);
+        let g = &self.systems[system].games[game];
+        // Games of a list or group launch with the system their file lives in.
+        let Some(sys) = collections::owner(&self.systems, g).or(Some(&self.systems[system]).filter(|s| !s.collection)) else {
+            self.toast(format!("Cannot find the system of «{}»", g.name));
+            return;
+        };
         let spec = if let Some(inst) = &self.install {
             let info_path = self.runtime_dir.join("game.xml");
             if let Err(e) = std::fs::write(&info_path, launch::game_info_xml(sys, g)) {
@@ -245,24 +275,77 @@ impl State {
         }
     }
 
+    /// Writes a custom list and rebuilds the list systems without touching the disk scan.
+    fn save_list(&mut self, name: &str) {
+        if let Err(e) = self.lists.save(&self.collections_dir, name) {
+            self.toast(format!("Could not save the list: {e}"));
+        }
+        let place = self.model.place(&self.systems);
+        self.systems.retain(|s| collections::list_name(s).is_none());
+        let lists = collections::list_systems(&self.systems, &self.lists);
+        self.systems.extend(lists);
+        sort_systems(&mut self.systems, SortKey::Name);
+        self.model.restore(place, &self.systems);
+        self.model.list_names = self.lists.names();
+    }
+
     fn rescan(&mut self) {
+        self.start_scan(false);
+    }
+
+    fn start_scan(&mut self, quiet: bool) {
+        if self.scan_rx.is_some() {
+            return;
+        }
         let (tx, rx) = channel();
         let dir = self.config.roms_dir.clone();
         let catalog = Arc::clone(&self.catalog);
+        self.scan_place = self.model.place(&self.systems);
+        self.scan_quiet = quiet;
         // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
         std::thread::spawn(move || {
-            let _ = tx.send(scan_roms(&dir, &catalog));
+            // Stamp first: a change during the scan then triggers one more refresh.
+            let stamp = scanner::fingerprint(&dir);
+            let _ = tx.send((stamp, scan_roms(&dir, &catalog)));
         });
         self.scan_rx = Some(rx);
     }
 
+    /// Notices ROMs or gamelists added or removed on disk and refreshes the lists,
+    /// the way EmulationStation updates its gamelists, but never while the user is in a menu.
+    fn watch_library(&mut self) {
+        if let Some(rx) = &self.stamp_rx {
+            if let Ok(stamp) = rx.try_recv() {
+                self.stamp_rx = None;
+                if stamp != self.library_stamp && self.scan_rx.is_none() && self.running.is_none() && self.model.is_idle() {
+                    self.start_scan(true);
+                }
+            }
+        } else if self.scan_rx.is_none() && self.stamp_at.elapsed() >= LIBRARY_POLL {
+            self.stamp_at = Instant::now();
+            let (tx, rx) = channel();
+            let dir = self.config.roms_dir.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(scanner::fingerprint(&dir));
+            });
+            self.stamp_rx = Some(rx);
+        }
+    }
+
     fn poll_scan(&mut self) {
         let Some(rx) = &self.scan_rx else { return };
-        let Ok(result) = rx.try_recv() else { return };
+        let Ok((stamp, result)) = rx.try_recv() else { return };
         self.scan_rx = None;
+        self.library_stamp = stamp;
         match result {
             Ok(mut s) => {
-                s.retain(|x| !x.games.is_empty() && !self.ignored.contains(&x.id));
+                s.retain(|x| !x.games.is_empty());
+                // Groups see every system, hidden ones included; lists only what is shown.
+                let groups = collections::group_systems(&s, &self.config.groups);
+                s.retain(|x| !self.ignored.contains(&x.id));
+                s.extend(groups);
+                self.lists = collections::Lists::load(&self.collections_dir);
+                s.extend(collections::list_systems(&s, &self.lists));
                 favorites::apply(&mut s, &favorites::load(&self.favorites_path));
                 sort_systems(&mut s, SortKey::Name);
                 self.systems = s;
@@ -273,7 +356,10 @@ impl State {
                 self.scan_error = Some(format!("{}: {e}", self.config.roms_dir.display()));
             }
         }
-        self.model.reset_after_rescan();
+        let place = self.scan_place.take();
+        self.scan_quiet = false;
+        self.model.restore(place, &self.systems);
+        self.model.list_names = self.lists.names();
     }
 
     /// Collects what the service worker has produced since the last frame.
@@ -306,6 +392,50 @@ impl State {
             let fx = self.model.service_reply(reply);
             self.apply(fx);
         }
+    }
+
+    /// Writes the changes made since the last save to the main config file,
+    /// leaving what comes from drop-ins in their own files.
+    fn save_config(&mut self) {
+        if self.config.save_changes(&self.config_path, &self.config_loaded).is_ok() {
+            self.config_loaded = self.config.clone();
+        }
+    }
+
+    /// Emulator and core a game would run with: the user's override, else the system's default.
+    fn emulator_for(&self, sys: &System, rom: Option<&std::path::Path>) -> (String, String) {
+        let overrides = &self.config.emulator_overrides;
+        let picked = match rom {
+            Some(r) => launch::resolve_choice(overrides, &sys.id, r),
+            None => overrides.get(&sys.id).and_then(|v| launch::Choice::parse(v)),
+        };
+        match picked {
+            Some(c) => (c.emulator, c.core),
+            None => sys.def.as_ref().and_then(|d| d.default_choice()).map(|(e, c)| (e.to_string(), c.to_string())).unwrap_or_default(),
+        }
+    }
+
+    /// Builds the features page of `target` and shows it.
+    fn open_features(&mut self, target: FeatureTarget) {
+        let (title, scope, list) = match target {
+            FeatureTarget::Global => ("ALL SYSTEMS".to_string(), Scope::Global, self.features.global_features()),
+            FeatureTarget::System(i) => {
+                let Some(sys) = self.systems.get(i) else { return };
+                let (emu, core) = self.emulator_for(sys, None);
+                (format!("{} FEATURES", sys.fullname.to_uppercase()), Scope::System(sys.id.clone()), self.features.features_for(&emu, &core, &sys.id))
+            }
+            FeatureTarget::Game { system, game } => {
+                let Some(sys) = self.systems.get(system) else { return };
+                let Some(g) = sys.games.get(game) else { return };
+                let sys = collections::owner(&self.systems, g).unwrap_or(sys);
+                let (emu, core) = self.emulator_for(sys, Some(&g.path));
+                let file = g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                (g.name.to_uppercase(), Scope::Game { system: sys.id.clone(), file }, self.features.features_for(&emu, &core, &sys.id))
+            }
+        };
+        let file = SettingsFile::load(&self.feature_store);
+        let key_scope = scope.clone();
+        self.model.features = Some(FeaturesView::new(title, scope, list, &self.feature_locations, |k| file.get(&key_scope.key(k))));
     }
 
     /// Starts the application at `i` as a detached process.
@@ -440,6 +570,14 @@ impl State {
     fn apply(&mut self, effects: Vec<Effect>) {
         for e in effects {
             match e {
+                Effect::OpenFeatures(target) => self.open_features(target),
+                Effect::SetFeature { scope, key, value } => {
+                    let mut file = SettingsFile::load(&self.feature_store);
+                    file.apply(&scope.key(&key), value.as_deref());
+                    if let Err(e) = file.save(&self.feature_store) {
+                        self.toast(format!("Could not save {}: {e}", self.feature_store.display()));
+                    }
+                }
                 Effect::LaunchApp(i) => self.request_app(i),
                 Effect::ReplaceApp(i) => {
                     if self.caps.windows && self.req_tx.send(Request::WinList).is_ok() {
@@ -462,7 +600,17 @@ impl State {
                 Effect::SwapPlayers { a, b } => self.swaps.push((a, b)),
                 Effect::SaveConfig => {
                     self.theme_dirty = true;
-                    let _ = self.config.save(&self.config_path);
+                    self.save_config();
+                }
+                Effect::AddToList { name, path } => {
+                    let added = self.lists.add(&name, &path);
+                    self.save_list(&name);
+                    self.toast(if added { format!("Added to «{name}»") } else { format!("Already in «{name}»") });
+                }
+                Effect::RemoveFromList { name, path } => {
+                    self.lists.remove(&name, &path);
+                    self.save_list(&name);
+                    self.toast(format!("Removed from «{name}»"));
                 }
                 Effect::SaveFavorites => {
                     let _ = favorites::save(&self.favorites_path, &favorites::collect(&self.systems));
@@ -556,13 +704,7 @@ pub fn run() -> Result<(), String> {
     // Same file as Retrobox's EmulationStation when integrated, so both share one pad setup.
     let es_cfg = retrobox_user.join("frontend/.emulationstation/es_input.cfg");
     let input_cfg_path = if install.is_some() && es_cfg.parent().is_some_and(std::path::Path::is_dir) { es_cfg } else { dirs.config.join("es_input.cfg") };
-    let input_cfgs = match std::fs::read_to_string(&input_cfg_path) {
-        Ok(xml) => InputConfigs::parse(&xml).unwrap_or_else(|e| {
-            eprintln!("invalid {}: {e}", input_cfg_path.display());
-            InputConfigs::default()
-        }),
-        Err(_) => InputConfigs::default(),
-    };
+    let input_cfgs = InputConfigs::load_layered(&input_cfg_path);
     let mut pads = Pads::new(sdl.game_controller()?, sdl.joystick()?, input_cfgs);
     pads.set_player_order(config.player_order.clone());
     let mut events = sdl.event_pump()?;
@@ -583,9 +725,17 @@ pub fn run() -> Result<(), String> {
         }
     });
 
+    let features = FeatureCatalog::load(&features::feature_layers(&config.paths, install.as_ref().map(|i| i.root.as_path()), &retrobox_user));
+    let retrobox_data = install.is_some().then(|| dirs.data.parent().map(|p| p.join("retrobox"))).flatten();
+    let feature_locations = Locations::resolve(&config.paths, retrobox_data.as_deref(), &dirs.data);
+    let retrobox_es = install.is_some().then(|| retrobox_user.join("frontend/.emulationstation")).filter(|d| d.is_dir());
+    let feature_store = features::settings_file_path(&config.paths, retrobox_es.as_deref(), &dirs.config);
     let mut st = State {
         favorites_path: dirs.data.join("favorites.txt"),
+        lists: collections::Lists::load(&dirs.data.join("collections")),
+        collections_dir: dirs.data.join("collections"),
         platform,
+        config_loaded: config.clone(),
         config,
         config_path,
         themes,
@@ -593,6 +743,11 @@ pub fn run() -> Result<(), String> {
         systems: vec![],
         scan_error: None,
         scan_rx: None,
+        scan_place: None,
+        scan_quiet: false,
+        library_stamp: 0,
+        stamp_rx: None,
+        stamp_at: Instant::now(),
         model: Model::default(),
         toast: None,
         theme_dirty: true,
@@ -624,7 +779,11 @@ pub fn run() -> Result<(), String> {
         launched_app: None,
         app_children: Vec::new(),
         app_flow: AppFlow::Idle,
+        features,
+        feature_locations,
+        feature_store,
     };
+    st.model.features_available = !st.features.is_empty();
     st.apps = st.platform.apps();
     st.model.app_names = st.apps.iter().map(|a| a.name.clone()).collect();
     if let Some(e) = err {
@@ -656,7 +815,8 @@ pub fn run() -> Result<(), String> {
         st.poll_services();
         st.refresh_status();
         st.poll_apps();
-        pads.text_mode = st.model.settings.as_ref().is_some_and(retrolaunch_core::settings::Screen::wants_text);
+        st.watch_library();
+        pads.text_mode = st.model.settings.as_ref().is_some_and(retrolaunch_core::settings::Screen::wants_text) || st.model.features.as_ref().is_some_and(FeaturesView::wants_text);
         st.pad_infos = pads.pad_infos();
         st.pad_entries = pads
             .summaries()
@@ -671,7 +831,7 @@ pub fn run() -> Result<(), String> {
                 },
             })
             .collect();
-        let loading = st.scan_rx.is_some();
+        let loading = st.scan_rx.is_some() && !st.scan_quiet;
 
         #[cfg(debug_assertions)]
         if let Some(sc) = script.as_mut() {
@@ -776,7 +936,7 @@ pub fn run() -> Result<(), String> {
         }
         for (a, b) in std::mem::take(&mut st.swaps) {
             st.config.player_order = pads.swap_players(a, b);
-            let _ = st.config.save(&st.config_path);
+            st.save_config();
         }
         if st.identify.is_some_and(|(_, t)| t.elapsed().as_secs_f32() > crate::ui::players::IDENTIFY_SECS) {
             st.identify = None;

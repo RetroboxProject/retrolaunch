@@ -76,12 +76,8 @@ impl Ini {
         let mut ini = Self::default();
         for dir in [system_dir, user_dir] {
             ini.merge_file(&dir.join("retrobox.ini"));
-            let mut dropins: Vec<PathBuf> = std::fs::read_dir(dir.join("retrobox.ini.d"))
-                .map(|rd| rd.flatten().map(|e| e.path()).collect())
-                .unwrap_or_default();
-            dropins.sort();
-            for f in dropins.iter().filter(|p| p.extension().is_some_and(|e| e == "ini")) {
-                ini.merge_file(f);
+            for f in crate::layers::dropins(&dir.join("retrobox.ini"), "ini") {
+                ini.merge_file(&f);
             }
         }
         ini

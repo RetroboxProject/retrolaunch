@@ -4,12 +4,14 @@
 mod apps;
 mod card;
 mod chrome;
+mod features;
 mod games;
 mod menu;
 pub mod overlay;
 pub mod players;
 mod settings;
 mod systems;
+mod widgets;
 
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx};
@@ -61,8 +63,10 @@ pub struct Ui {
     pub(crate) time: f32,
     /// Smoothed activity glow per pad: `(held, hotkey)` in 0..1.
     pad_glow: Vec<(f32, f32)>,
-    /// First visible row of the Applications card.
-    apps_scroll: usize,
+    /// Smoothed first row of the Applications card (list and grid).
+    apps_list_scroll: f32,
+    apps_grid_scroll: f32,
+    features_scroll: f32,
 }
 
 pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
@@ -75,7 +79,7 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_scroll: 0 }
+        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0 }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -126,8 +130,11 @@ impl Ui {
         if model.players.is_some() {
             self.players(g, screen, model, v);
         }
+        if model.features.is_some() {
+            self.features_page(g, screen, model, v, dt);
+        }
         if model.apps.is_some() {
-            self.apps_card(g, screen, model, v);
+            self.apps_card(g, screen, model, v, dt);
         }
         if let Some(s) = &model.settings {
             self.settings_screen(g, screen, s);

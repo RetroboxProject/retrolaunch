@@ -27,6 +27,8 @@ pub struct System {
     pub def: Option<Arc<SystemInfo>>,
     pub path: PathBuf,
     pub games: Vec<Game>,
+    /// A virtual system (custom list or console group) whose games belong to real systems.
+    pub collection: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,6 +191,7 @@ pub fn scan_system(path: &Path, catalog: &SystemCatalog) -> Option<System> {
         def,
         path: path.to_path_buf(),
         games,
+        collection: false,
     })
 }
 
@@ -220,6 +223,23 @@ pub fn scan_roms(roms_dir: &Path, catalog: &SystemCatalog) -> std::io::Result<Ve
     });
     sort_systems(&mut out, SortKey::Name);
     Ok(out)
+}
+
+/// Cheap summary of the library on disk: the modification times of the ROMs
+/// folder, each system folder and its `gamelist.xml`. It changes when ROMs are
+/// added, removed or renamed, or a gamelist is rewritten, so a poller can tell
+/// when the lists need refreshing without scanning every file.
+pub fn fingerprint(roms_dir: &Path) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let stamp = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut dirs: Vec<PathBuf> = std::fs::read_dir(roms_dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect()).unwrap_or_default();
+    dirs.sort();
+    (roms_dir, stamp(roms_dir)).hash(&mut h);
+    for d in dirs {
+        (&d, stamp(&d), stamp(&d.join("gamelist.xml"))).hash(&mut h);
+    }
+    h.finish()
 }
 
 #[cfg(test)]
@@ -284,10 +304,30 @@ mod tests {
             def: SystemCatalog::builtin().get(id),
             path: PathBuf::new(),
             games: vec![],
+            collection: false,
         };
         let mut v = vec![mk("psx"), mk("nes"), mk("snes")];
         sort_systems(&mut v, SortKey::ReleaseYear);
         let ids: Vec<_> = v.iter().map(|s| s.id.as_str()).collect();
         assert_eq!(ids, ["nes", "snes", "psx"]);
+    }
+
+    #[test]
+    fn fingerprint_changes_when_roms_or_gamelists_change() {
+        let d = tmp("fingerprint");
+        fs::create_dir_all(d.join("snes")).unwrap();
+        let before = fingerprint(&d);
+        assert_eq!(before, fingerprint(&d), "stable while nothing changes");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(d.join("snes/Game.sfc"), "x").unwrap();
+        let added = fingerprint(&d);
+        assert_ne!(before, added);
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(d.join("snes/gamelist.xml"), "<gameList/>").unwrap();
+        let listed = fingerprint(&d);
+        assert_ne!(added, listed);
+        fs::create_dir_all(d.join("nes")).unwrap();
+        assert_ne!(listed, fingerprint(&d), "a new system folder counts");
+        let _ = fs::remove_dir_all(&d);
     }
 }

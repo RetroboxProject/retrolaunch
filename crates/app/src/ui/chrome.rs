@@ -158,7 +158,7 @@ impl Ui {
         let total: f32 = widths.iter().map(|(bw, lw)| bw + 6.0 * k + lw + 20.0 * k).sum::<f32>() - 20.0 * k;
         let mut x = bar.right() - total;
         // Over a modal's dimmed backdrop the usual dim tone would vanish.
-        let dim = if model.settings.is_some() || model.players.is_some() || model.apps.is_some() { Color::rgba(245, 247, 248, 230) } else { c.on_bg_dim };
+        let dim = if model.settings.is_some() || model.players.is_some() || model.apps.is_some() || model.features.is_some() { Color::rgba(245, 247, 248, 230) } else { c.on_bg_dim };
         for ((b, l), (bw, lw)) in hints.iter().zip(widths) {
             let badge = Rect::new(x, bar.center().y - 9.0 * k, bw, 18.0 * k);
             g.stroke_rrect(badge, 9.0 * k, 1.4 * k, dim.with_alpha_mul(0.8));
@@ -172,6 +172,12 @@ impl Ui {
 
 /// Help prompts by context (like ES's `HelpComponent`).
 pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
+    if let Some(f) = &model.features {
+        if f.edit.is_some() {
+            return vec![("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Start", "OK"), ("B", "Cancel")];
+        }
+        return vec![("< >", "Change"), ("A", "Next"), ("X", "Default"), ("B", "Back")];
+    }
     if let Some(s) = &model.settings {
         return s.hints();
     }

@@ -1,5 +1,6 @@
 //! Launcher configuration, stored in a plain TOML file.
 
+use crate::layers;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -51,9 +52,29 @@ impl AppsStyle {
     }
 }
 
+/// Locations of the optional extras, edited in the config file (`[paths]`),
+/// never in the GUI. Anything left out falls back to Retrobox's folders when
+/// the integration is on, else to the launcher's own data directory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paths {
+    /// Where per-system and per-game feature values are stored (Retrobox: `es_settings.cfg`).
+    pub settings_file: Option<PathBuf>,
+    /// Shader sets: `<dir>/configs/<set>/rendering-defaults.yml`.
+    pub shaders_dir: Option<PathBuf>,
+    /// Decoration (bezel) sets: every sub-folder of these is a set; the first folder wins a repeated name.
+    pub decorations_dirs: Vec<PathBuf>,
+    /// Extra folders of feature YAML files, read after the defaults (a file of the same name replaces).
+    pub features_dirs: Vec<PathBuf>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    /// Shaders, decorations and feature storage locations (`[paths]`).
+    pub paths: Paths,
+    /// Console groups: name → system ids merged into one list (`[groups]`).
+    pub groups: BTreeMap<String, Vec<String>>,
     /// Layout of the Applications card.
     pub apps_view: AppsStyle,
     /// Default view of the game lists.
@@ -78,6 +99,8 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            paths: Paths::default(),
+            groups: BTreeMap::new(),
             apps_view: AppsStyle::default(),
             gamelist_view: ViewStyle::default(),
             system_views: BTreeMap::new(),
@@ -97,20 +120,48 @@ impl Config {
         toml::from_str(text)
     }
 
-    /// Loads the configuration; if missing, returns the defaults and
-    /// writes them so the user can edit them.
+    /// Loads the configuration: `path` plus its drop-ins in `path.d/*.toml`
+    /// (see [`crate::layers`]). If `path` is missing, the defaults are
+    /// returned and written so the user can edit them.
     pub fn load_or_create(path: &Path) -> Self {
-        match std::fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).unwrap_or_else(|e| {
+        let base = match std::fs::read_to_string(path) {
+            Ok(text) => text.parse::<toml::Table>().unwrap_or_else(|e| {
                 eprintln!("invalid config in {}: {e}; using defaults", path.display());
-                Self::default()
+                toml::Table::new()
             }),
             Err(_) => {
-                let cfg = Self::default();
-                let _ = cfg.save(path);
-                cfg
+                let _ = Self::default().save(path);
+                toml::Table::new()
+            }
+        };
+        Self::from_layers(base, &layers::dropins(path, "toml"))
+    }
+
+    /// `base` with each drop-in merged over it, in order; unreadable ones are skipped.
+    fn from_layers(mut merged: toml::Table, dropins: &[std::path::PathBuf]) -> Self {
+        for f in dropins {
+            match std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| t.parse::<toml::Table>().map_err(|e| e.to_string())) {
+                Ok(t) => layers::merge_tables(&mut merged, t),
+                Err(e) => eprintln!("invalid config drop-in {}: {e}", f.display()),
             }
         }
+        toml::Value::Table(merged).try_into().unwrap_or_else(|e| {
+            eprintln!("invalid configuration: {e}; using defaults");
+            Self::default()
+        })
+    }
+
+    /// Saves to `path` only what differs from `loaded` (the configuration as it
+    /// was read, drop-ins included), so drop-in values are not copied into the
+    /// main file. Comments in the file are not preserved.
+    pub fn save_changes(&self, path: &Path, loaded: &Config) -> std::io::Result<()> {
+        let as_table = |c: &Config| toml::Table::try_from(c).map_err(std::io::Error::other);
+        let mut file = std::fs::read_to_string(path).ok().and_then(|t| t.parse::<toml::Table>().ok()).unwrap_or_default();
+        layers::apply_changes(&mut file, &as_table(loaded)?, &as_table(self)?);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(path, toml::to_string_pretty(&file).map_err(std::io::Error::other)?)
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
@@ -138,5 +189,26 @@ mod tests {
         let c = Config { retrobox_integration: true, ..Config::default() };
         let text = toml::to_string_pretty(&c).unwrap();
         assert_eq!(Config::parse(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn drop_ins_extend_the_config_and_are_not_saved_back() {
+        let dir = std::env::temp_dir().join(format!("rl-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(crate::layers::dropin_dir(&path)).unwrap();
+        std::fs::write(&path, "theme = \"light\"\n").unwrap();
+        std::fs::write(crate::layers::dropin_dir(&path).join("10-view.toml"), "gamelist_view = \"grid\"\n[system_views]\nsnes = \"basic\"\n").unwrap();
+        std::fs::write(crate::layers::dropin_dir(&path).join("20-bad.toml"), "this is not toml").unwrap();
+        let loaded = Config::load_or_create(&path);
+        assert_eq!((loaded.theme.as_str(), loaded.gamelist_view), ("light", ViewStyle::Grid));
+        assert_eq!(loaded.system_views.get("snes"), Some(&ViewStyle::Basic));
+        let mut changed = loaded.clone();
+        changed.theme = "dark".into();
+        changed.save_changes(&path, &loaded).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(saved.contains("theme = \"dark\""));
+        assert!(!saved.contains("gamelist_view") && !saved.contains("snes"), "drop-in values stay in their file: {saved}");
     }
 }

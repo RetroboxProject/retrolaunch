@@ -1,14 +1,12 @@
 //! Gamelist: basic list, detailed (list + info card) and grid, inside
 //! the theme's rounded cards.
 
-use super::{lerp_to, Ui, View};
+use super::widgets::{Focus, Item, Items};
+use super::{Ui, View};
 use crate::geom::{pt, Rect};
-use crate::gfx::{Fit, FontId, Gfx, Icon};
+use crate::gfx::{Fit, FontId, Gfx};
 use retrolaunch_core::nav::{Hit, Model};
 use retrolaunch_core::{Game, System, ViewStyle};
-use retrolaunch_theme::Color;
-
-const GOLD: Color = Color::rgb(244, 190, 52);
 
 impl Ui {
     pub(super) fn games_view(&mut self, g: &mut Gfx, r: Rect, model: &mut Model, v: &View, dt: f32) {
@@ -54,31 +52,11 @@ impl Ui {
         let head_h = 46.0 * k;
         g.text_fit(title, FontId::Bold, 15.0 * k, c.text_dim, Rect::new(card.x + 20.0 * k, card.y, card.w - 40.0 * k, head_h), 0.0);
         let rows_area = Rect::new(card.x + 10.0 * k, card.y + head_h, card.w - 20.0 * k, card.h - head_h - 10.0 * k);
-        let row_h = 42.0 * k;
-        let visible = (rows_area.h / row_h).floor().max(1.0);
-        let max_scroll = (order.len() as f32 - visible).max(0.0);
-        lerp_to(&mut self.list_scroll, (cursor as f32 - (visible - 1.0) / 2.0).clamp(0.0, max_scroll), dt);
-        let first = self.list_scroll.floor() as usize;
-        let frac = self.list_scroll - first as f32;
-        g.clip(Some(rows_area));
-        for row in 0..=(visible as usize + 1) {
-            let pos = first + row;
-            let Some(&gi) = order.get(pos) else { break };
-            let game = &sys.games[gi];
-            let rect = Rect::new(rows_area.x, rows_area.y + (row as f32 - frac) * row_h, rows_area.w, row_h - 3.0 * k);
-            let sel = pos == cursor;
-            if sel {
-                g.fill_rrect(rect, self.theme.metrics.radius_row * k, c.accent);
-            }
-            let fg = if sel { c.accent_text } else { c.text };
-            let right_pad = if game.favorite { 44.0 * k } else { 18.0 * k };
-            g.text_fit(&game.name, FontId::Regular, 19.0 * k, fg, Rect::new(rect.x + 16.0 * k, rect.y, rect.w - 16.0 * k - right_pad, rect.h), 0.0);
-            if game.favorite {
-                g.icon(Icon::Star, Rect::from_center(pt(rect.right() - 24.0 * k, rect.center().y), 18.0 * k, 18.0 * k), if sel { c.accent_text } else { GOLD });
-            }
-            self.hits.push((rect.intersect(&rows_area), Hit::Game(pos)));
-        }
-        g.clip(None);
+        let get = |pos: usize| game_item(&sys.games[order[pos]]);
+        let items = Items { len: order.len(), icons: false, get: &get };
+        let mut scroll = self.list_scroll;
+        self.item_list(g, rows_area, &items, Focus { cursor, scroll: &mut scroll, dt }, Hit::Game);
+        self.list_scroll = scroll;
     }
 
     fn detail_card(&mut self, g: &mut Gfx, card: Rect, game: &Game) {
@@ -136,63 +114,17 @@ impl Ui {
 
     #[allow(clippy::too_many_arguments)] // draw helper: layout, data and animation inputs
     fn games_grid(&mut self, g: &mut Gfx, area: Rect, model: &mut Model, sys: &System, order: &[usize], cursor: usize, dt: f32) {
-        let (k, c) = (self.k, self.theme.colors.clone());
-        let gap = self.theme.metrics.gap * k;
-        let want = 190.0 * k;
-        let cols = (((area.w + gap) / (want + gap)).floor() as usize).max(1);
+        let cols = self.grid_columns(area.w);
         model.grid_cols = cols;
-        let tw = (area.w - gap * (cols as f32 - 1.0)) / cols as f32;
-        let label_h = 34.0 * k;
-        let th = tw * 0.95 + label_h;
-        let row_h = th + gap;
-        let rows = order.len().div_ceil(cols);
-        let visible = (area.h / row_h).max(1.0);
-        let max_scroll = (rows as f32 - visible).max(0.0);
-        lerp_to(&mut self.grid_scroll, ((cursor / cols) as f32 - (visible - 1.0) / 2.0).clamp(0.0, max_scroll), dt);
-        let first = self.grid_scroll.floor() as usize;
-        let frac = self.grid_scroll - first as f32;
-        g.clip(Some(area.expand(10.0 * k)));
-        let radius = self.theme.metrics.radius_card * 0.8 * k;
-        let mut selected: Option<(Rect, usize)> = None;
-        for row in first..(first + visible.ceil() as usize + 2).min(rows) {
-            for col in 0..cols {
-                let pos = row * cols + col;
-                let Some(_) = order.get(pos) else { break };
-                let rect = Rect::new(area.x + col as f32 * (tw + gap), area.y + (row as f32 - first as f32 - frac) * row_h + 6.0 * k, tw, th);
-                self.hits.push((rect.intersect(&area), Hit::Game(pos)));
-                if pos == cursor {
-                    selected = Some((rect, pos));
-                    continue;
-                }
-                self.game_tile(g, &sys.games[order[pos]], rect, radius, false, label_h);
-            }
-        }
-        if let Some((rect, pos)) = selected {
-            self.game_tile(g, &sys.games[order[pos]], rect.scale_about_center(1.07), radius * 1.07, true, label_h * 1.07);
-        }
-        g.clip(None);
-        let _ = c;
+        let get = |pos: usize| game_item(&sys.games[order[pos]]);
+        let items = Items { len: order.len(), icons: false, get: &get };
+        let mut scroll = self.grid_scroll;
+        self.item_grid(g, area, &items, cols, Focus { cursor, scroll: &mut scroll, dt }, Hit::Game);
+        self.grid_scroll = scroll;
     }
+}
 
-    fn game_tile(&self, g: &mut Gfx, game: &Game, rect: Rect, radius: f32, selected: bool, label_h: f32) {
-        let (k, c) = (self.k, self.theme.colors.clone());
-        let m = &self.theme.metrics;
-        g.shadow(rect, radius, m.shadow_blur * k * if selected { 1.6 } else { 0.8 }, m.shadow_offset_y * k, c.shadow);
-        g.fill_rrect(rect, radius, c.surface);
-        let img = Rect::new(rect.x + 8.0 * k, rect.y + 8.0 * k, rect.w - 16.0 * k, rect.h - label_h - 10.0 * k);
-        let ok = game.thumbnail.as_ref().or(game.image.as_ref()).is_some_and(|p| g.image(p, img, Fit::Contain, 6));
-        if !ok {
-            let col = self.theme.tile_color(&game.name);
-            g.fill_rrect(img, self.theme.metrics.radius_row * k, col.with_alpha_mul(0.85));
-            g.text_anchored(&game.name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(), FontId::Bold, img.h * 0.4, c.tile_text, img.center(), 0.5, 0.5);
-        }
-        g.text_fit(&game.name, FontId::Regular, 14.0 * k, c.text, Rect::new(rect.x + 10.0 * k, rect.bottom() - label_h, rect.w - 20.0 * k, label_h), 0.5);
-        if game.favorite {
-            g.circle(pt(rect.right() - 20.0 * k, rect.y + 20.0 * k), 13.0 * k, c.surface);
-            g.icon(Icon::Star, Rect::from_center(pt(rect.right() - 20.0 * k, rect.y + 20.0 * k), 16.0 * k, 16.0 * k), GOLD);
-        }
-        if selected {
-            g.stroke_rrect(rect.expand(3.0 * k), radius + 3.0 * k, 4.0 * k, c.accent);
-        }
-    }
+/// A game as the shared list/grid widgets show it.
+fn game_item(game: &Game) -> Item<'_> {
+    Item { label: &game.name, image: game.thumbnail.as_ref().or(game.image.as_ref()).map(std::path::PathBuf::as_path), starred: game.favorite, value: None }
 }

@@ -95,6 +95,72 @@ forward (matched through `StartupWMClass`, the desktop id or the program name); 
 different one while another is open offers to close it first. Without either tool the launcher just
 avoids starting the same app twice.
 
+## Layered configuration
+
+Every text config file can be extended with a drop-in folder next to it, read
+after the main file in sorted order (later files win key by key):
+
+| File | Drop-ins |
+|---|---|
+| `config.toml` | `config.toml.d/*.toml` |
+| `es_input.cfg` | `es_input.cfg.d/*.cfg` (read-only: the launcher never rewrites them) |
+| `retrobox.ini` | `retrobox.ini.d/*.ini` |
+
+When the launcher saves `config.toml` it writes only the values you changed
+in the UI, so hand-written settings and drop-ins are not flattened into it.
+
+## Features, shaders and decorations
+
+With the Retrobox integration on, `Select` on a game list opens
+**Features (this system)** / **Features (this game)** and the main menu has
+**Features (all systems)**. The pages are built from the `emulator_options`
+YAML files of Retrobox (the emulator and core in use pick the entries), with
+`< >` to change a value, `A` for the next one, `X` for the default and free text
+opening the on-screen keyboard. Values are stored where Retrobox's configgen
+reads them (`es_settings.cfg`, keys `global.K`, `<system>.K`, `<system>["<rom>"].K`),
+and only the lines being edited are touched.
+
+Shader sets and decorations offer the sets found on disk. Where to look is set
+by hand in `config.toml` (there is no GUI for it):
+
+```toml
+[paths]
+settings_file    = "/home/me/.config/retrobox/frontend/.emulationstation/es_settings.cfg"
+shaders_dir      = "/home/me/.local/share/retrobox/shaders"       # <dir>/configs/<set>/rendering-defaults.yml
+decorations_dirs = ["/home/me/.local/share/retrobox/decorations", "/usr/share/retrobox/decorations"]
+features_dirs    = ["/home/me/my-features"]                       # extra emulator_options YAML
+```
+
+Anything left out falls back to Retrobox's folders (or the launcher's own
+data directory when the integration is off).
+
+## Game lists
+
+* **Automatic refresh:** the library folders are polled every few seconds; when
+  ROMs or a `gamelist.xml` are added, removed or changed the lists are rescanned
+  in the background and you stay on the same system and game. Nothing is
+  refreshed while a menu is open or a game is running; *Refresh game lists* in
+  the options menu does it on demand.
+* **Custom lists:** `Select` → *Add to list...* puts the highlighted game in a
+  list (`My list` by default). Lists are plain files, `collections/custom-<name>.cfg`
+  in the data directory, one ROM path per line (EmulationStation's format);
+  create more by adding files. Inside a list, *Remove from this list* takes it out.
+* **Console groups:** merge systems into one entry in `config.toml`; the members
+  stay visible unless they are in the ignored systems of Retrobox.
+
+  ```toml
+  [groups]
+  Nintendo = ["nes", "snes", "n64"]
+  ```
+
+Games of a list or group launch with the system their file belongs to.
+
+## Interface widgets
+
+Games, applications and feature pages share one set of list and grid widgets
+(`ui/widgets.rs`): the game list/grid, the Applications card and the feature
+pages are all drawn from the same `Item` description, so new screens can reuse them.
+
 ## Development
 
 ```

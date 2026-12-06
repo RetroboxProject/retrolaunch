@@ -321,7 +321,7 @@ mod tests {
     #[test]
     fn game_info_is_escaped() {
         let g = Game { name: "A & B".into(), path: "/r/a.nes".into(), image: None, thumbnail: None, marquee: None, favorite: false, meta: None };
-        let s = System { id: "nes".into(), fullname: "NES".into(), def: None, path: PathBuf::new(), games: vec![] };
+        let s = System { id: "nes".into(), fullname: "NES".into(), def: None, path: PathBuf::new(), games: vec![], collection: false };
         let x = game_info_xml(&s, &g);
         assert!(x.contains("<name>A &amp; B</name>"));
         assert!(roxmltree::Document::parse(&x).is_ok());

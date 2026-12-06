@@ -87,6 +87,7 @@ mod tests {
                 .iter()
                 .map(|n| Game { name: n.to_string(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None })
                 .collect(),
+            collection: false,
         }
     }
 

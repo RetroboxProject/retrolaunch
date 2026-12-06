@@ -8,7 +8,10 @@
 //! * modal menus (Start = main menu, Select = options) on a stack
 
 use crate::appsmenu::{self, AppsView};
+use crate::featuresview::{self, FeaturesView};
+use crate::settings_file::Scope;
 use crate::cards;
+use crate::collections;
 use crate::dashboard::{self, TileKind};
 use crate::games::{self, GameSort};
 use crate::launch;
@@ -57,6 +60,8 @@ pub enum MenuKind {
     SystemSort,
     Power,
     ConfirmPower(PowerAction),
+    /// Pick the custom list the current game goes into.
+    AddToList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +74,11 @@ pub struct MenuState {
 pub enum MenuAction {
     Open(MenuKind),
     OpenApps,
+    OpenFeatures(FeatureTarget),
+    /// Put the current game in the n-th entry of `Model::list_choices`.
+    AddToList(usize),
+    /// Take the current game out of the custom list being browsed.
+    RemoveFromList,
     Back,
     Close,
     CycleViewStyle,
@@ -140,6 +150,8 @@ pub enum Hit {
     KeyboardConfig,
     /// Key `(row, col)` of the on-screen keyboard.
     Key(usize, usize),
+    /// Row of the features page.
+    Feature(usize),
     /// Application in the Applications card.
     App(usize),
     /// Answer to the "close the open app?" question.
@@ -149,6 +161,10 @@ pub enum Hit {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
     Launch { system: usize, game: usize },
+    /// Build and show the features page for `target`; the app owns the data.
+    OpenFeatures(FeatureTarget),
+    /// Store (or, for `None`, remove) a feature value.
+    SetFeature { scope: Scope, key: String, value: Option<String> },
     /// Start (or bring forward) the application at this index.
     LaunchApp(usize),
     /// Close the open application, then start this one.
@@ -162,9 +178,33 @@ pub enum Effect {
     SwapPlayers { a: usize, b: usize },
     SaveConfig,
     SaveFavorites,
+    /// Put a ROM in a custom list (creating it) and save the list.
+    AddToList { name: String, path: std::path::PathBuf },
+    /// Take a ROM out of a custom list and save it.
+    RemoveFromList { name: String, path: std::path::PathBuf },
     Toast(String),
     /// Run a system service request on a worker thread; its reply goes to [`Model::service_reply`].
     Service(Request),
+}
+
+/// Position in the library that survives a refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub system_id: String,
+    pub game: Option<std::path::PathBuf>,
+    pub sort: GameSort,
+    pub favorites_first: bool,
+}
+
+/// What a features page is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FeatureTarget {
+    /// Every system.
+    Global,
+    /// A system, by index in the systems list.
+    System(usize),
+    /// A game: system index and game index.
+    Game { system: usize, game: usize },
 }
 
 /// Available theme (id for the config, display name).
@@ -227,6 +267,12 @@ pub struct PlayersView {
 pub const PLAYER_COLS: usize = 4;
 
 pub struct Model {
+    /// Features page, when open.
+    pub features: Option<FeaturesView>,
+    /// Whether any feature definitions were found (menu entries are hidden otherwise).
+    pub features_available: bool,
+    /// Names of the custom lists that exist (the app keeps this current).
+    pub list_names: Vec<String>,
     /// Applications card, when open.
     pub apps: Option<AppsView>,
     /// Names of the installed applications, in card order.
@@ -261,6 +307,9 @@ impl Default for Model {
             system_cursor: 0,
             games: None,
             menus: vec![],
+            features: None,
+            features_available: false,
+            list_names: Vec::new(),
             apps: None,
             app_names: Vec::new(),
             apps_cols: 1,
@@ -286,6 +335,40 @@ impl Model {
         g.order.get(g.cursor).map(|&i| (g.system, i))
     }
 
+    /// Where the user is in the library, so a refresh can put them back.
+    pub fn place(&self, systems: &[System]) -> Option<Place> {
+        let v = self.games.as_ref()?;
+        let sys = systems.get(v.system)?;
+        let game = v.order.get(v.cursor).and_then(|&i| sys.games.get(i)).map(|g| g.path.clone());
+        Some(Place { system_id: sys.id.clone(), game, sort: v.sort, favorites_first: v.favorites_first })
+    }
+
+    /// Nothing is open on top of the lists (no menu, settings, players, apps or features page).
+    pub fn is_idle(&self) -> bool {
+        self.menus.is_empty() && self.settings.is_none() && self.players.is_none() && self.apps.is_none() && self.features.is_none()
+    }
+
+    /// After a refresh: back to the same system and game when they still exist
+    /// (the systems list cursor follows the system), else as after a rescan.
+    pub fn restore(&mut self, place: Option<Place>, systems: &[System]) {
+        let selected = self.systems_id_at(systems);
+        self.reset_after_rescan();
+        if let Some(id) = selected.or_else(|| place.as_ref().map(|p| p.system_id.clone())) {
+            if let Some(i) = systems.iter().position(|s| s.id == id) {
+                self.system_cursor = i;
+            }
+        }
+        let Some(p) = place else { return };
+        let Some(system) = systems.iter().position(|s| s.id == p.system_id) else { return };
+        let order = games::order(&systems[system], p.sort, p.favorites_first);
+        let cursor = p.game.and_then(|path| order.iter().position(|&i| systems[system].games[i].path == path)).unwrap_or(0);
+        self.games = Some(GamesView { system, system_id: p.system_id, cursor, sort: p.sort, favorites_first: p.favorites_first, order });
+    }
+
+    fn systems_id_at(&self, systems: &[System]) -> Option<String> {
+        systems.get(self.system_cursor).map(|s| s.id.clone())
+    }
+
     /// After rescanning the library the indices are no longer valid.
     pub fn reset_after_rescan(&mut self) {
         self.games = None;
@@ -297,7 +380,9 @@ impl Model {
 
     pub fn handle(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if self.settings.is_some() {
+        if self.features.is_some() {
+            self.handle_features(b, &mut fx);
+        } else if self.settings.is_some() {
             self.handle_settings(b, &mut fx);
         } else if self.players.is_some() {
             self.handle_players(b, ctx, &mut fx);
@@ -363,6 +448,12 @@ impl Model {
                 }
                 true
             }
+            Hit::Feature(i) => {
+                let out = self.features.as_mut().map(|v| v.pointer(i)).unwrap_or(featuresview::Outcome::Nothing);
+                let mut fx = Vec::new();
+                self.features_outcome(out, &mut fx);
+                return fx;
+            }
             Hit::App(i) => {
                 let Some(v) = self.apps.as_mut().filter(|v| v.ask.is_none()) else { return vec![] };
                 let same = v.cursor == i;
@@ -390,6 +481,12 @@ impl Model {
             Hit::KeyboardConfig => {
                 self.players = None;
                 return vec![Effect::ConfigureKeyboard];
+            }
+            Hit::Key(row, col) if self.features.is_some() => {
+                let out = self.features.as_mut().map(|v| v.key_pointer(row, col)).unwrap_or(featuresview::Outcome::Nothing);
+                let mut fx = Vec::new();
+                self.features_outcome(out, &mut fx);
+                return fx;
             }
             Hit::Key(row, col) => {
                 let fx = self.settings.as_mut().map(|s| s.keyboard_pointer(row, col)).unwrap_or_default();
@@ -433,12 +530,18 @@ impl Model {
 
     /// Typed text (physical keyboard) for the on-screen keyboard.
     pub fn type_text(&mut self, text: &str) {
+        if let Some(v) = self.features.as_mut() {
+            v.type_text(text);
+        }
         if let Some(s) = self.settings.as_mut() {
             s.type_text(text);
         }
     }
 
     pub fn backspace(&mut self) {
+        if let Some(v) = self.features.as_mut() {
+            v.backspace();
+        }
         if let Some(s) = self.settings.as_mut() {
             s.backspace();
         }
@@ -476,6 +579,19 @@ impl Model {
             Button::B if v.grabbed => v.grabbed = false,
             Button::B | Button::Start => self.players = None,
             _ => {}
+        }
+    }
+
+    fn handle_features(&mut self, b: Button, fx: &mut Vec<Effect>) {
+        let out = self.features.as_mut().map(|v| v.handle(b)).unwrap_or(featuresview::Outcome::Nothing);
+        self.features_outcome(out, fx);
+    }
+
+    fn features_outcome(&mut self, out: featuresview::Outcome, fx: &mut Vec<Effect>) {
+        match out {
+            featuresview::Outcome::Nothing => {}
+            featuresview::Outcome::Set { scope, key, value } => fx.push(Effect::SetFeature { scope, key, value }),
+            featuresview::Outcome::Close => self.features = None,
         }
     }
 
@@ -677,6 +793,14 @@ impl Model {
                 if let Some(&g) = view.order.get(cur) {
                     let sys = &mut ctx.systems[sys_idx];
                     sys.games[g].favorite = !sys.games[g].favorite;
+                    let (path, fav) = (sys.games[g].path.clone(), sys.games[g].favorite);
+                    // The same ROM also appears in groups and lists.
+                    for other in ctx.systems.iter_mut().enumerate().filter(|(i, _)| *i != sys_idx).flat_map(|(_, s)| s.games.iter_mut()) {
+                        if other.path == path {
+                            other.favorite = fav;
+                        }
+                    }
+                    let sys = &ctx.systems[sys_idx];
                     view.order = games::order(sys, view.sort, view.favorites_first);
                     view.cursor = view.order.iter().position(|&i| i == g).unwrap_or(0);
                     fx.push(Effect::SaveFavorites);
@@ -697,6 +821,7 @@ impl Model {
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
+            MenuKind::AddToList => "ADD TO LIST".into(),
         }
     }
 
@@ -704,13 +829,14 @@ impl Model {
         use MenuAction::*;
         let (config, power, retrobox) = (env.config, env.power, env.retrobox);
         match kind {
-            MenuKind::Main => vec![
-                MenuItem::new("Settings", Open(MenuKind::Settings)),
-                MenuItem::new("Applications", OpenApps),
-                MenuItem::new("Refresh game lists", Rescan),
-                MenuItem::new("Shut down / restart", Open(MenuKind::Power)),
-                MenuItem::new("Close", Close),
-            ],
+            MenuKind::Main => {
+                let mut v = vec![MenuItem::new("Settings", Open(MenuKind::Settings)), MenuItem::new("Applications", OpenApps)];
+                if self.features_available {
+                    v.push(MenuItem::new("Features (all systems)", OpenFeatures(FeatureTarget::Global)));
+                }
+                v.extend([MenuItem::new("Refresh game lists", Rescan), MenuItem::new("Shut down / restart", Open(MenuKind::Power)), MenuItem::new("Close", Close)]);
+                v
+            }
             MenuKind::Settings => {
                 let theme_name = env.themes.iter().find(|t| t.id == config.theme).map_or(config.theme.as_str(), |t| t.name.as_str());
                 let mut v = vec![MenuItem::with("Theme", theme_name, CycleTheme)];
@@ -762,12 +888,28 @@ impl Model {
                         ));
                     }
                 }
+                if let Some((sys, _)) = self.current_rom(env.systems) {
+                    if collections::list_name(sys).is_some() {
+                        v.push(MenuItem::new("Remove from this list", RemoveFromList));
+                    } else {
+                        v.push(MenuItem::new("Add to list...", Open(MenuKind::AddToList)));
+                    }
+                }
+                if let (true, Some(view)) = (self.features_available, g) {
+                    if let Some(&game) = view.order.get(view.cursor) {
+                        if env.systems.get(view.system).is_some_and(|s| !s.collection) {
+                            v.push(MenuItem::new("Features (this system)", OpenFeatures(FeatureTarget::System(view.system))));
+                        }
+                        v.push(MenuItem::new("Features (this game)", OpenFeatures(FeatureTarget::Game { system: view.system, game })));
+                    }
+                }
                 v
             }
             MenuKind::SystemSort => SortKey::ALL
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
                 .collect(),
+            MenuKind::AddToList => self.list_choices().into_iter().enumerate().map(|(i, n)| MenuItem::new(n, AddToList(i))).collect(),
             MenuKind::Power => power.iter().map(|a| MenuItem::new(a.label(), Open(MenuKind::ConfirmPower(*a)))).collect(),
             MenuKind::ConfirmPower(a) => vec![
                 MenuItem::new(format!("Yes, {}", a.label().to_lowercase()), Power(a)),
@@ -804,15 +946,47 @@ impl Model {
         let v = self.games.as_ref()?;
         let sys = systems.get(v.system)?;
         let game = sys.games.get(*v.order.get(v.cursor)?)?;
-        Some((sys, game.path.as_path()))
+        Some((collections::owner(systems, game).unwrap_or(sys), game.path.as_path()))
+    }
+
+    /// Lists a game can be added to: the existing ones plus the default list.
+    pub fn list_choices(&self) -> Vec<String> {
+        let mut names = self.list_names.clone();
+        if !names.iter().any(|n| n == collections::DEFAULT_LIST) {
+            names.push(collections::DEFAULT_LIST.to_string());
+        }
+        names.sort();
+        names
     }
 
     fn apply(&mut self, action: MenuAction, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         match action {
             MenuAction::Open(kind) => self.menus.push(MenuState { kind, cursor: 0 }),
+            MenuAction::OpenFeatures(target) => {
+                self.menus.clear();
+                fx.push(Effect::OpenFeatures(target));
+            }
             MenuAction::OpenApps => {
                 self.menus.clear();
                 self.apps = Some(AppsView::default());
+            }
+            MenuAction::AddToList(i) => {
+                let name = self.list_choices().get(i).cloned();
+                let path = self.games.as_ref().and_then(|v| ctx.systems.get(v.system)?.games.get(*v.order.get(v.cursor)?)).map(|g| g.path.clone());
+                self.menus.clear();
+                if let (Some(name), Some(path)) = (name, path) {
+                    fx.push(Effect::AddToList { name, path });
+                }
+            }
+            MenuAction::RemoveFromList => {
+                let found = self.games.as_ref().and_then(|v| {
+                    let sys = ctx.systems.get(v.system)?;
+                    Some((collections::list_name(sys)?.to_string(), sys.games.get(*v.order.get(v.cursor)?)?.path.clone()))
+                });
+                self.menus.clear();
+                if let Some((name, path)) = found {
+                    fx.push(Effect::RemoveFromList { name, path });
+                }
             }
             MenuAction::Back => {
                 self.menus.pop();
@@ -898,7 +1072,7 @@ mod tests {
         Game { name: n.into(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None }
     }
     fn system(id: &str, names: &[&str]) -> System {
-        System { id: id.into(), fullname: id.into(), def: crate::systems::SystemCatalog::builtin().get(id), path: PathBuf::new(), games: names.iter().map(|n| game(n)).collect() }
+        System { id: id.into(), fullname: id.into(), def: crate::systems::SystemCatalog::builtin().get(id), path: PathBuf::new(), games: names.iter().map(|n| game(n)).collect(), collection: false }
     }
 
     struct Fx {
@@ -986,6 +1160,60 @@ mod tests {
         let g = f.model.games.as_ref().unwrap();
         assert_eq!(g.cursor, 0); // favoritos primero
         assert!(f.systems[0].games[2].favorite);
+    }
+
+    #[test]
+    fn options_menu_adds_the_game_to_a_list() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A, Down, Select, Down, Down, Down, Down, A]);
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::AddToList));
+        let fx = f.press(&[A]);
+        assert_eq!(fx, vec![Effect::AddToList { name: collections::DEFAULT_LIST.into(), path: PathBuf::from("Ab") }]);
+        assert!(f.model.menus.is_empty());
+    }
+
+    #[test]
+    fn a_list_offers_removal_instead_of_adding() {
+        let mut f = Fx::new();
+        let mut list = system("custom-Best", &["Aa"]);
+        list.collection = true;
+        list.def = None;
+        f.systems.push(list);
+        f.model.system_cursor = 3;
+        f.press(&[PageDown, A]);
+        // A list offers removal instead of adding.
+        let items = f.model.menu_items(
+            MenuKind::GameOptions,
+            &MenuEnv { config: &f.config, power: &[], retrobox: false, themes: &[], systems: &f.systems, pads: &[], caps: Capabilities::default() },
+        );
+        assert!(items.iter().any(|i| i.action == MenuAction::RemoveFromList));
+        assert!(!items.iter().any(|i| matches!(i.action, MenuAction::Open(MenuKind::AddToList))));
+    }
+
+    #[test]
+    fn favorite_in_a_list_marks_the_real_game_too() {
+        let mut f = Fx::new();
+        let mut list = system("custom-Best", &["Aa"]);
+        list.collection = true;
+        f.systems.push(list);
+        f.model.system_cursor = 3;
+        f.press(&[PageDown, A, Y]);
+        assert!(f.systems[3].games[0].favorite);
+        assert!(f.systems[0].games[0].favorite, "the original game follows");
+    }
+
+    #[test]
+    fn restore_returns_to_the_same_game_after_a_refresh() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A, Down, Down]);
+        let place = f.model.place(&f.systems);
+        // A new system appears before the current one and a game is added.
+        f.systems.insert(0, system("32x", &["Doom"]));
+        f.systems[1].games.insert(0, game("Aaa"));
+        f.model.restore(place, &f.systems);
+        let v = f.model.games.as_ref().unwrap();
+        assert_eq!(v.system, 1);
+        assert_eq!(f.systems[1].games[v.order[v.cursor]].name, "Ba");
     }
 
     #[test]

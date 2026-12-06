@@ -363,7 +363,7 @@ impl Screen {
             Some(Page::Bluetooth) => h.extend([("A", "Connect"), ("X", "Scan"), ("Y", "On/off"), ("Select", "Forget")]),
             Some(Page::BluetoothList) => h.extend([("A", "Pair"), ("Select", "Refresh")]),
             Some(Page::Audio) => h.extend([("A", "Select"), ("X", "Mute"), ("Y", "Test sound")]),
-            Some(Page::Display) => h.extend([("\u{2190} \u{2192}", "Change"), ("A", "Apply")]),
+            Some(Page::Display) => h.extend([("< >", "Change"), ("A", "Apply")]),
             None => {}
         }
         h.push(("B", "Back"));

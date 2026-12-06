@@ -226,10 +226,17 @@ pub enum InputCfgError {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InputConfigs {
     pub configs: Vec<InputConfig>,
+    /// Read-only configs from `es_input.cfg.d/*.cfg`: they win over `configs`
+    /// when looking a device up and are never written back.
+    pub dropins: Vec<InputConfig>,
 }
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+fn same_device(a: &InputConfig, b: &InputConfig) -> bool {
+    a.kind == b.kind && a.guid.eq_ignore_ascii_case(&b.guid)
 }
 
 impl InputConfigs {
@@ -258,7 +265,23 @@ impl InputConfigs {
                 bindings,
             });
         }
-        Ok(Self { configs })
+        Ok(Self { configs, dropins: Vec::new() })
+    }
+
+    /// Loads `path` and its drop-ins `path.d/*.cfg` (a missing or invalid file is skipped).
+    pub fn load_layered(path: &std::path::Path) -> Self {
+        let read = |p: &std::path::Path| {
+            let xml = std::fs::read_to_string(p).ok()?;
+            Self::parse(&xml).map_err(|e| eprintln!("invalid {}: {e}", p.display())).ok()
+        };
+        let mut all = read(path).unwrap_or_default();
+        for f in crate::layers::dropins(path, "cfg") {
+            if let Some(extra) = read(&f) {
+                all.dropins.retain(|d| !extra.configs.iter().any(|c| same_device(d, c)));
+                all.dropins.extend(extra.configs);
+            }
+        }
+        all
     }
 
     /// Serializes in EmulationStation's layout (tabs, inputs sorted by name).
@@ -288,7 +311,7 @@ impl InputConfigs {
 
     /// Joystick config for a device: exact GUID first, then same vendor/product.
     pub fn find_joystick(&self, guid: &str) -> Option<&InputConfig> {
-        let joys = || self.configs.iter().filter(|c| c.kind == DeviceKind::Joystick);
+        let joys = || self.dropins.iter().chain(&self.configs).filter(|c| c.kind == DeviceKind::Joystick);
         joys().find(|c| c.guid.eq_ignore_ascii_case(guid)).or_else(|| {
             let vp = crate::launch::guid_vendor_product(guid)?;
             joys().find(|c| crate::launch::guid_vendor_product(&c.guid) == Some(vp))
@@ -296,11 +319,14 @@ impl InputConfigs {
     }
 
     pub fn keyboard(&self) -> Option<&InputConfig> {
-        self.configs.iter().find(|c| c.kind == DeviceKind::Keyboard)
+        self.dropins.iter().chain(&self.configs).find(|c| c.kind == DeviceKind::Keyboard)
     }
 
     /// Inserts or replaces the config of the same device (same GUID / keyboard).
+    /// A drop-in for the same device is dropped for this session so the new
+    /// mapping takes effect; delete the drop-in file to keep it that way.
     pub fn upsert(&mut self, cfg: InputConfig) {
+        self.dropins.retain(|d| !same_device(d, &cfg));
         match self.configs.iter_mut().find(|c| c.kind == cfg.kind && c.guid.eq_ignore_ascii_case(&cfg.guid)) {
             Some(slot) => *slot = cfg,
             None => self.configs.push(cfg),
@@ -516,5 +542,24 @@ mod tests {
         c.upsert(n);
         assert_eq!(c.configs.len(), 2);
         assert_eq!(c.configs[0].bindings.len(), 1);
+    }
+
+    #[test]
+    fn input_drop_ins_win_and_are_never_written() {
+        let dir = std::env::temp_dir().join(format!("rl-inp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("es_input.cfg");
+        std::fs::create_dir_all(crate::layers::dropin_dir(&path)).unwrap();
+        let pad = |b: &str| format!("<inputList><inputConfig type=\"joystick\" deviceName=\"P\" deviceGUID=\"abc\"><input name=\"a\" type=\"button\" id=\"{b}\" value=\"1\"/></inputConfig></inputList>");
+        std::fs::write(&path, pad("0")).unwrap();
+        std::fs::write(crate::layers::dropin_dir(&path).join("10-pad.cfg"), pad("7")).unwrap();
+        let mut all = InputConfigs::load_layered(&path);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(all.find_joystick("abc").and_then(|c| c.bindings.get("a")).map(|b| b.id), Some(7));
+        assert!(!all.to_xml().contains("id=\"7\""), "drop-ins are not serialized");
+        let mut mine = InputConfig::joystick("P", "abc");
+        mine.bindings.insert("a".into(), Binding { kind: BindKind::Button, id: 3, value: 1 });
+        all.upsert(mine);
+        assert_eq!(all.find_joystick("abc").and_then(|c| c.bindings.get("a")).map(|b| b.id), Some(3), "a remap replaces the drop-in for the session");
     }
 }

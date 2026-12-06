@@ -228,7 +228,7 @@ impl Ui {
         g.text_fit(body, FontId::Regular, 18.0 * k, c.text_dim, Rect::new(panel.x + 24.0 * k, panel.y + 66.0 * k, panel.w - 48.0 * k, 40.0 * k), 0.5);
     }
 
-    fn keyboard_dialog(&mut self, g: &mut Gfx, screen: Rect, title: &str, kb: &Keyboard) {
+    pub(super) fn keyboard_dialog(&mut self, g: &mut Gfx, screen: Rect, title: &str, kb: &Keyboard) {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, Color::rgba(0, 0, 0, 120));
         let rows = kb.rows();
