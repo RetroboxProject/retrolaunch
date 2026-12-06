@@ -5,6 +5,7 @@ mod apps;
 mod card;
 mod chrome;
 mod features;
+mod gamemenu;
 mod games;
 mod menu;
 pub mod overlay;
@@ -135,6 +136,9 @@ impl Ui {
         }
         if model.apps.is_some() {
             self.apps_card(g, screen, model, v, dt);
+        }
+        if model.game_menu.is_some() {
+            self.game_menu(g, screen, model);
         }
         if let Some(a) = &model.game_ask {
             self.replace_dialog(g, screen, &a.running, &a.game);

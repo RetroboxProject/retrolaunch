@@ -126,7 +126,7 @@ emulator = libretro/bsnes
 fullname = Nintendo
 
 [collections]                   ; same names as EmulationStation's settings
-auto = favorites, lastplayed
+auto = favorites, recent
 custom = My list
 ```
 
@@ -175,8 +175,8 @@ data directory when the integration is off).
   in the background and you stay on the same system and game. Nothing is
   refreshed while a menu is open or a game is running; *Refresh game lists* in
   the options menu does it on demand.
-* **Automatic collections**, as in EmulationStation: `all`, `favorites`,
-  `lastplayed` (the latest 25), `neverplayed`, `2players` and `4players`. Show or
+* **Automatic collections**, as in EmulationStation: `all`, `recent`
+  (last played, the latest 25), `favorites`, `2players`, `4players`, `neverplayed` and `arcade`. Show or
   hide them from *Main menu → Collections* (or `[collections] auto`). Last-played
   times are kept in `plays.ini` in the data directory; `gamelist.xml` is never
   rewritten.
@@ -194,6 +194,18 @@ data directory when the integration is off).
   without it, set `group =` in the system's section.
 
 Games of a collection or group launch with the system their file belongs to.
+
+## Game list buttons and the game menu
+
+Buttons on the game list work like EmulationStation's: **A** launches on release,
+and **holding A** opens the game menu (a panel on the right with *Game media*,
+*Game*, *Collections* and *Options*; entries follow EmulationStation's rules and the
+ones not implemented yet say so). **Hold X** toggles the favorite, **hold Y** jumps
+to a random game, **Select** opens the list options, L2/R2 jump by letter.
+
+*View game manual* (and magazine) open the PDF viewer, which renders pages with
+poppler (`pdftoppm`, `pdfinfo`; install `poppler-utils`): `< >` change page,
+L2/R2 move ten pages, `B` closes. The renderer is the Retrobox overlay's.
 
 ## Launching with another application open
 

@@ -6,6 +6,7 @@ mod gfx;
 mod input;
 mod launcher;
 mod ui;
+mod viewer;
 
 fn main() {
     if let Err(e) = app::run() {

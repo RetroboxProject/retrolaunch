@@ -1,7 +1,7 @@
 //! Game collections and system groups, modelled on EmulationStation's:
 //!
-//! * **Automatic collections** (`all`, `favorites`, `lastplayed`, `neverplayed`,
-//!   `2players`, `4players`), enabled with `[collections] auto` in `systems.ini`
+//! * **Automatic collections** (`all`, `recent`, `favorites`, `2players`,
+//!   `4players`, `neverplayed`, `arcade`), enabled with `[collections] auto` in `systems.ini`
 //!   (the same names EmulationStation keeps in `CollectionSystemsAuto`).
 //! * **Custom collections**: `custom-<name>.cfg` files, one ROM path per line,
 //!   the format EmulationStation reads and writes (`%ROMPATH%/…` and `~/…` are
@@ -40,10 +40,12 @@ pub enum Auto {
     NeverPlayed,
     TwoPlayers,
     FourPlayers,
+    /// Games of arcade systems.
+    Arcade,
 }
 
 impl Auto {
-    pub const ALL: [Auto; 6] = [Auto::All, Auto::Favorites, Auto::LastPlayed, Auto::NeverPlayed, Auto::TwoPlayers, Auto::FourPlayers];
+    pub const ALL: [Auto; 7] = [Auto::All, Auto::LastPlayed, Auto::Favorites, Auto::TwoPlayers, Auto::FourPlayers, Auto::NeverPlayed, Auto::Arcade];
     /// Enabled when `[collections] auto` is not set.
     pub const DEFAULT: [Auto; 2] = [Auto::Favorites, Auto::LastPlayed];
 
@@ -52,10 +54,11 @@ impl Auto {
         match self {
             Auto::All => "all",
             Auto::Favorites => "favorites",
-            Auto::LastPlayed => "lastplayed",
+            Auto::LastPlayed => "recent",
             Auto::NeverPlayed => "neverplayed",
             Auto::TwoPlayers => "2players",
             Auto::FourPlayers => "4players",
+            Auto::Arcade => "arcade",
         }
     }
 
@@ -67,10 +70,13 @@ impl Auto {
             Auto::NeverPlayed => "Never played",
             Auto::TwoPlayers => "2 players",
             Auto::FourPlayers => "4 players",
+            Auto::Arcade => "Arcade",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Auto> {
+        // `lastplayed` is this launcher's older spelling of EmulationStation's `recent`.
+        let id = if id == "lastplayed" { "recent" } else { id };
         Auto::ALL.into_iter().find(|a| a.id() == id)
     }
 
@@ -80,10 +86,11 @@ impl Auto {
         match self {
             Auto::All => true,
             Auto::Favorites => g.favorite,
-            Auto::LastPlayed => meta.is_some_and(|m| m.lastplayed.is_some()),
+            Auto::LastPlayed => played,
             Auto::NeverPlayed => !played,
             Auto::TwoPlayers => meta.and_then(|m| m.players.as_deref()).is_some_and(|p| supports_players(p, 2)),
             Auto::FourPlayers => meta.and_then(|m| m.players.as_deref()).is_some_and(|p| supports_players(p, 4)),
+            Auto::Arcade => g.origin.as_ref().and_then(|o| o.def.as_ref()).is_some_and(|d| d.hw == crate::systems::HardwareType::Arcade),
         }
     }
 }
@@ -188,7 +195,7 @@ pub fn custom_enabled(settings: &SystemSettings, name: &str) -> bool {
 /// Whether an automatic collection is shown.
 pub fn auto_enabled(settings: &SystemSettings, auto: Auto) -> bool {
     match &settings.auto_collections {
-        Some(ids) => ids.iter().any(|i| i == auto.id()),
+        Some(ids) => ids.iter().filter_map(|i| Auto::from_id(i)).any(|a| a == auto),
         None => Auto::DEFAULT.contains(&auto),
     }
 }
@@ -404,15 +411,15 @@ mod tests {
         let meta = |played: Option<&str>, players: &str| Some(GameEntry { lastplayed: played.map(str::to_string), players: Some(players.into()), ..GameEntry::default() });
         systems[0].games[1].meta = meta(Some("20260101T000000"), "1-4");
         systems[0].games[2].meta = meta(Some("20260301T000000"), "1");
-        let mut s = SystemSettings { auto_collections: Some(vec!["all".into(), "lastplayed".into(), "neverplayed".into(), "4players".into(), "bogus".into()]), ..SystemSettings::default() };
+        let mut s = SystemSettings { auto_collections: Some(vec!["all".into(), "recent".into(), "neverplayed".into(), "4players".into(), "bogus".into()]), ..SystemSettings::default() };
         let lists = Lists::default();
         let out = compose(systems.clone(), &opts(&s, &lists, &[]));
-        assert_eq!(ids(&out), ["auto-4players", "auto-all", "auto-lastplayed", "nes", "auto-neverplayed"]);
-        let last = out.iter().find(|x| x.id == "auto-lastplayed").unwrap();
+        assert_eq!(ids(&out), ["auto-4players", "auto-all", "auto-recent", "nes", "auto-neverplayed"]);
+        let last = out.iter().find(|x| x.id == "auto-recent").unwrap();
         assert_eq!(last.games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["c.nes", "b.nes"], "newest first");
         assert_eq!(out.iter().find(|x| x.id == "auto-neverplayed").unwrap().games.len(), 1);
         s.auto_collections = None;
-        assert_eq!(ids(&compose(systems, &opts(&s, &lists, &[]))), ["auto-favorites", "auto-lastplayed", "nes"]);
+        assert_eq!(ids(&compose(systems, &opts(&s, &lists, &[]))), ["auto-favorites", "auto-recent", "nes"]);
     }
 
     #[test]
@@ -452,7 +459,7 @@ mod tests {
         assert!(auto_enabled(&s, Auto::Favorites) && !auto_enabled(&s, Auto::All));
         toggle_auto(&mut s, Auto::All);
         toggle_auto(&mut s, Auto::Favorites);
-        assert_eq!(s.auto_collections, Some(vec!["all".to_string(), "lastplayed".to_string()]));
+        assert_eq!(s.auto_collections, Some(vec!["all".to_string(), "recent".to_string()]));
         let known = ["a".to_string(), "b".to_string()];
         toggle_custom(&mut s, &known, "a");
         assert_eq!(s.custom_collections, Some(vec!["b".to_string()]));

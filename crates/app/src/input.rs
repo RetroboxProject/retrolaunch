@@ -21,6 +21,8 @@ const REPEAT_RATE: Duration = Duration::from_millis(85);
 #[derive(Debug, Clone)]
 pub enum Input {
     Button(Button),
+    /// A button was let go (used to tell short presses from long ones).
+    Release(Button),
     /// Left click in window coordinates (SDL points, not physical pixels).
     Click(Pt),
     ToggleFullscreen,
@@ -338,6 +340,7 @@ impl Pads {
                 self.press(b, out);
             } else {
                 self.held.remove(&b);
+                out.push(Input::Release(b));
             }
         }
     }
@@ -382,7 +385,11 @@ impl Pads {
             }
             Event::TextInput { text, .. } if self.text_mode => out.push(Input::Text(text.clone())),
             Event::KeyUp { keycode: Some(k), .. } => {
-                out.push(Input::Raw(RawEvent { device: DeviceId::Keyboard, kind: BindKind::Key, id: i64::from(k.into_i32()), value: 0 }));
+                let id = i64::from(k.into_i32());
+                out.push(Input::Raw(RawEvent { device: DeviceId::Keyboard, kind: BindKind::Key, id, value: 0 }));
+                if let (false, false, Some(b)) = (self.capture, self.text_mode, self.keymap.get(&id)) {
+                    out.push(Input::Release(*b));
+                }
             }
             Event::MouseWheel { x, y, .. } => {
                 if y.abs() >= x.abs() {

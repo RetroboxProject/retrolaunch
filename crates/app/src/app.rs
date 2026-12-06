@@ -32,6 +32,9 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 /// How often the library folders are checked for changes.
+/// How long a button is held to count as a long press (EmulationStation's `HOLD_TIME`).
+const HOLD: Duration = Duration::from_millis(500);
+
 const LIBRARY_POLL: Duration = Duration::from_secs(8);
 
 /// How often the top bar re-reads the battery and the network.
@@ -116,6 +119,9 @@ struct State {
     /// Spawned app processes, reaped when they exit.
     app_children: Vec<std::process::Child>,
     app_flow: AppFlow,
+    /// A button held on the game list: (button, since when). Short or long is decided on release or after `HOLD`.
+    hold: Option<(Button, Instant)>,
+    viewer: Option<crate::viewer::Viewer>,
     /// Feature definitions (Retrobox's `emulator_options`), shader/decoration sets and where values are stored.
     features: FeatureCatalog,
     feature_locations: Locations,
@@ -618,6 +624,45 @@ impl State {
         self.apply(fx);
     }
 
+    /// A button went down. On the game list A, X, Y and Select wait for the release
+    /// (short press) or for `HOLD` (long press), like EmulationStation.
+    fn press_or_hold(&mut self, b: Button) {
+        if let Some(v) = self.viewer.as_mut() {
+            if v.press(b) {
+                self.viewer = None;
+            }
+            return;
+        }
+        if self.model.wants_hold(b) {
+            if self.hold.is_none_or(|(h, _)| h != b) {
+                self.hold = Some((b, Instant::now()));
+            }
+        } else {
+            self.press(b);
+        }
+    }
+
+    fn release(&mut self, b: Button) {
+        if self.hold.is_some_and(|(h, _)| h == b) {
+            self.hold = None;
+            self.press(b);
+        }
+    }
+
+    fn poll_hold(&mut self) {
+        let Some((b, since)) = self.hold else { return };
+        if since.elapsed() < HOLD {
+            return;
+        }
+        self.hold = None;
+        let power = self.platform.power_actions();
+        let active = self.retrobox_active();
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, caps: self.caps, seed };
+        let fx = self.model.long_press(b, &mut ctx);
+        self.apply(fx);
+    }
+
     fn click(&mut self, hit: retrolaunch_core::nav::Hit) {
         let power = self.platform.power_actions();
         let active = self.retrobox_active();
@@ -655,6 +700,10 @@ impl State {
                     self.save_config();
                 }
                 Effect::RefreshCollections => self.refresh_collections(),
+                Effect::ViewPdf(path) => match crate::viewer::Viewer::open(&path) {
+                    Some(v) => self.viewer = Some(v),
+                    None => self.toast("CANNOT OPEN THE DOCUMENT (NEEDS POPPLER)".to_string()),
+                },
                 Effect::AddToList { name, path } => {
                     let added = self.lists.add(&name, &path);
                     collections::enable_custom(&mut self.config.systems, &name);
@@ -844,6 +893,8 @@ pub fn run() -> Result<(), String> {
         launched_app: None,
         app_children: Vec::new(),
         app_flow: AppFlow::Idle,
+        hold: None,
+        viewer: None,
         features,
         feature_locations,
         feature_store,
@@ -880,6 +931,7 @@ pub fn run() -> Result<(), String> {
         st.poll_services();
         st.refresh_status();
         st.poll_apps();
+        st.poll_hold();
         st.watch_library();
         pads.text_mode = st.model.settings.as_ref().is_some_and(retrolaunch_core::settings::Screen::wants_text) || st.model.features.as_ref().is_some_and(FeaturesView::wants_text);
         st.pad_infos = pads.pad_infos();
@@ -902,6 +954,7 @@ pub fn run() -> Result<(), String> {
         if let Some(sc) = script.as_mut() {
             match sc.tick(!loading && !st.systems.is_empty(), gfx.images_pending()) {
                 Some(crate::devhook::Out::Press(b)) => inputs.push(Input::Button(b)),
+                Some(crate::devhook::Out::Release(b)) => inputs.push(Input::Release(b)),
                 Some(crate::devhook::Out::Shot(p)) => gfx.screenshot(&p),
                 Some(crate::devhook::Out::Quit) => break 'main,
                 None => {}
@@ -955,6 +1008,7 @@ pub fn run() -> Result<(), String> {
                 Input::Resized => st.theme_dirty = true,
                 Input::Focus(f) => {
                     st.focused = f;
+                    st.hold = None;
                     st.drag = None;
                     if f {
                         // Drop stale presses made while another window had focus.
@@ -962,7 +1016,8 @@ pub fn run() -> Result<(), String> {
                     }
                 }
                 Input::Button(_) | Input::Click(_) if !st.focused => {}
-                Input::Button(b) if !loading => st.press(b),
+                Input::Button(b) if !loading => st.press_or_hold(b),
+                Input::Release(b) => st.release(b),
                 Input::Click(p) if !loading => {
                     let p = to_pixels(&gfx, p);
                     match ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h) {
@@ -1065,6 +1120,9 @@ pub fn run() -> Result<(), String> {
             drag: st.drag.as_ref().filter(|d| d.active).map(|d| (d.from, d.pos)),
         };
         ui.draw(&mut gfx, &mut st.model, &view, dt);
+        if let Some(v) = st.viewer.as_mut() {
+            v.draw(&mut gfx, ui.k);
+        }
         let target = if st.focused { 0.0 } else { 1.0 };
         st.dim += (target - st.dim) * (1.0 - (-14.0 * dt).exp());
         if st.dim > 0.01 {

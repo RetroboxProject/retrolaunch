@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 pub enum Step {
     Press(Button),
+    Release(Button),
     Shot(String),
     /// Pause for this many seconds (slow service calls).
     Wait(f32),
@@ -27,6 +28,7 @@ fn parse_button(s: &str) -> Option<Button> {
 
 pub enum Out {
     Press(Button),
+    Release(Button),
     Shot(String),
     Quit,
 }
@@ -34,18 +36,21 @@ pub enum Out {
 impl Script {
     pub fn from_env() -> Option<Self> {
         let raw = std::env::var("RL_SCRIPT").ok()?;
+        // `A` taps a button, `hold=A` holds it long enough for a long press.
         let steps = raw
             .split(',')
-            .filter_map(|t| {
+            .flat_map(|t| {
                 let t = t.trim();
                 if let Some(w) = t.strip_prefix("wait=") {
-                    w.parse().ok().map(Step::Wait)
+                    w.parse().ok().map(Step::Wait).into_iter().collect::<Vec<_>>()
                 } else if let Some(p) = t.strip_prefix("shot=") {
-                    Some(Step::Shot(p.to_string()))
+                    vec![Step::Shot(p.to_string())]
                 } else if t == "quit" {
-                    Some(Step::Quit)
+                    vec![Step::Quit]
+                } else if let Some(b) = t.strip_prefix("hold=").and_then(parse_button) {
+                    vec![Step::Press(b), Step::Wait(0.7), Step::Release(b)]
                 } else {
-                    parse_button(t).map(Step::Press)
+                    parse_button(t).map(|b| vec![Step::Press(b), Step::Release(b)]).unwrap_or_default()
                 }
             })
             .collect();
@@ -58,8 +63,12 @@ impl Script {
         }
         match self.steps.remove(0) {
             Step::Press(b) => {
-                self.next_at = Instant::now() + Duration::from_millis(700);
+                self.next_at = Instant::now() + Duration::from_millis(60);
                 Some(Out::Press(b))
+            }
+            Step::Release(b) => {
+                self.next_at = Instant::now() + Duration::from_millis(300);
+                Some(Out::Release(b))
             }
             Step::Wait(secs) => {
                 self.next_at = Instant::now() + Duration::from_secs_f32(secs);

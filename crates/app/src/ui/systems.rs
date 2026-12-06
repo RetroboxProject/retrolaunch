@@ -9,11 +9,11 @@ use retrolaunch_core::System;
 use retrolaunch_theme::{Color, SystemsLayout};
 
 fn icon_label(s: &System) -> String {
-    s.id.to_uppercase()
+    if s.collection { s.fullname.to_uppercase() } else { s.id.to_uppercase() }
 }
 
 fn subtitle(s: &System) -> String {
-    let base = s.def.as_ref().map_or_else(|| s.id.clone(), |d| format!("{} · {} · {}", d.manufacturer, d.release_year, d.hw.label()));
+    let base = s.def.as_ref().map_or_else(|| if s.collection { "Collection".to_string() } else { s.id.clone() }, |d| format!("{} · {} · {}", d.manufacturer, d.release_year, d.hw.label()));
     format!("{base} · {} games", s.games.len())
 }
 

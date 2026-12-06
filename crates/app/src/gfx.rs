@@ -91,6 +91,8 @@ pub struct Gfx {
     rx: Receiver<Decoded>,
     frame: u64,
     background: Option<Texture<'static>>,
+    /// The raw page picture last drawn by [`Gfx::pixels`], with its key.
+    pixels_tex: Option<(u64, Texture<'static>)>,
 }
 
 fn sdl_color(c: Color) -> SColor {
@@ -204,6 +206,7 @@ impl Gfx {
             rx,
             frame: 0,
             background: None,
+            pixels_tex: None,
         })
     }
 
@@ -864,6 +867,18 @@ impl Gfx {
                     drop(tex);
                 }
             }
+        }
+    }
+
+    /// Draws a picture given as BGRA bytes (`ARGB8888` on little endian) into `rect`.
+    /// `key` names the picture: the texture is rebuilt only when it changes.
+    pub fn pixels(&mut self, key: u64, w: u32, h: u32, bgra: &[u8], rect: Rect) {
+        if self.pixels_tex.as_ref().is_none_or(|(k, _)| *k != key) {
+            let tex = self.tc.create_texture_static(PixelFormatEnum::ARGB8888, w, h).ok().and_then(|mut t| t.update(None, bgra, (w * 4) as usize).ok().map(|()| t));
+            self.pixels_tex = tex.map(|t| (key, t));
+        }
+        if let Some((_, t)) = &self.pixels_tex {
+            let _ = self.canvas.copy_f(t, None, FRect::new(rect.x, rect.y, rect.w, rect.h));
         }
     }
 

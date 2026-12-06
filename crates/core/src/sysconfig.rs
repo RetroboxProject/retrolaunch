@@ -15,7 +15,7 @@
 //! fullname = Nintendo
 //!
 //! [collections]               ; same values as EmulationStation's settings
-//! auto = favorites, lastplayed
+//! auto = favorites, recent
 //! custom = my list
 //! ```
 //!
@@ -167,7 +167,7 @@ fn sync<V: PartialEq>(file: &mut IniFile, new: &BTreeMap<String, V>, old: &BTree
 mod tests {
     use super::*;
 
-    const SAMPLE: &str = "[snes]\nview = grid\nemulator = libretro/snes9x\ngroup = nintendo\n\n[nes]\ngroup = nintendo\nungroup = yes\n\n[snes:Mario.sfc]\nemulator = libretro/bsnes\n\n[group.nintendo]\nfullname = Nintendo\n\n[collections]\nauto = favorites, lastplayed\n";
+    const SAMPLE: &str = "[snes]\nview = grid\nemulator = libretro/snes9x\ngroup = nintendo\n\n[nes]\ngroup = nintendo\nungroup = yes\n\n[snes:Mario.sfc]\nemulator = libretro/bsnes\n\n[group.nintendo]\nfullname = Nintendo\n\n[collections]\nauto = favorites, recent\n";
 
     fn parsed() -> SystemSettings {
         let mut m = IniMap::default();
@@ -181,7 +181,7 @@ mod tests {
         assert_eq!(s.view("snes"), Some(ViewStyle::Grid));
         assert_eq!(s.emulators.get("snes:Mario.sfc").map(String::as_str), Some("libretro/bsnes"));
         assert_eq!(s.group_name("nintendo"), "Nintendo");
-        assert_eq!(s.auto_collections, Some(vec!["favorites".into(), "lastplayed".into()]));
+        assert_eq!(s.auto_collections, Some(vec!["favorites".into(), "recent".into()]));
         assert_eq!(s.custom_collections, None);
     }
 

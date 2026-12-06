@@ -13,6 +13,7 @@ use crate::game_settings::Scope;
 use crate::cards;
 use crate::collections;
 use crate::dashboard::{self, TileKind};
+use crate::gamemenu::{self, GameAction, GameFacts, GameMenu};
 use crate::games::{self, GameSort};
 use crate::launch;
 use crate::scanner::{sort_systems, Owner};
@@ -160,6 +161,8 @@ pub enum Hit {
     App(usize),
     /// Answer to the "close the open app?" question.
     Answer(bool),
+    /// Entry of the game menu (position among its entries).
+    GameEntry(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -184,6 +187,8 @@ pub enum Effect {
     SaveFavorites,
     /// The user agreed to close the open application and start this game.
     ReplaceForGame { system: usize, game: usize },
+    /// Show a PDF (a game's manual or magazine) in the viewer.
+    ViewPdf(std::path::PathBuf),
     /// Rebuild the collections after the user showed or hid some.
     RefreshCollections,
     /// Put a ROM in a custom list (creating it) and save the list.
@@ -292,6 +297,8 @@ pub struct Model {
     pub features_available: bool,
     /// Pending "close the open application first?" question for a game.
     pub game_ask: Option<GameAsk>,
+    /// The menu opened by holding A on a game.
+    pub game_menu: Option<GameMenu>,
     /// The custom collections that exist (the app keeps this current).
     pub lists: collections::Lists,
     /// Applications card, when open.
@@ -331,6 +338,7 @@ impl Default for Model {
             features: None,
             features_available: false,
             game_ask: None,
+            game_menu: None,
             lists: collections::Lists::default(),
             apps: None,
             app_names: Vec::new(),
@@ -408,6 +416,10 @@ impl Model {
                 Button::B => {}
                 _ => self.game_ask = Some(ask),
             }
+            return fx;
+        }
+        if self.game_menu.is_some() {
+            self.handle_game_menu(b, ctx, &mut fx);
             return fx;
         }
         if self.features.is_some() {
@@ -489,6 +501,13 @@ impl Model {
                 let same = v.cursor == i;
                 v.cursor = i;
                 same
+            }
+            Hit::GameEntry(i) => {
+                let Some(menu) = self.game_menu.as_mut() else { return vec![] };
+                if !menu.select(i) {
+                    return vec![];
+                }
+                return self.handle(Button::A, ctx);
             }
             Hit::Answer(yes) => {
                 if self.apps.as_ref().is_none_or(|v| v.ask.is_none()) && self.game_ask.is_none() {
@@ -821,28 +840,159 @@ impl Model {
             Button::B => {
                 self.games = None;
             }
-            Button::X => {
-                view.cursor = (ctx.seed as usize) % len;
-            }
-            Button::Y => {
-                if let Some(&g) = view.order.get(cur) {
-                    let sys = &mut ctx.systems[sys_idx];
-                    sys.games[g].favorite = !sys.games[g].favorite;
-                    let (path, fav) = (sys.games[g].path.clone(), sys.games[g].favorite);
-                    // The same ROM also appears in groups and lists.
-                    for other in ctx.systems.iter_mut().enumerate().filter(|(i, _)| *i != sys_idx).flat_map(|(_, s)| s.games.iter_mut()) {
-                        if other.path == path {
-                            other.favorite = fav;
-                        }
-                    }
-                    let sys = &ctx.systems[sys_idx];
-                    view.order = games::order(sys, view.sort, view.favorites_first);
-                    view.cursor = view.order.iter().position(|&i| i == g).unwrap_or(0);
-                    fx.push(Effect::SaveFavorites);
-                }
-            }
             Button::Select => self.menus.push(MenuState { kind: MenuKind::GameOptions, cursor: 0 }),
             _ => {}
+        }
+    }
+
+    // ---------------------------------------------- hold and game menu
+
+    /// Whether `b` is one of the buttons EmulationStation tells apart by how long
+    /// they are held (A, X, Y, Select), and the game list is what is showing.
+    pub fn wants_hold(&self, b: Button) -> bool {
+        matches!(b, Button::A | Button::X | Button::Y | Button::Select)
+            && self.games.is_some()
+            && self.menus.is_empty()
+            && self.game_menu.is_none()
+            && self.features.is_none()
+            && self.settings.is_none()
+            && self.players.is_none()
+            && self.apps.is_none()
+            && self.game_ask.is_none()
+    }
+
+    /// `b` was held long enough on the game list: A opens the game menu, X toggles the
+    /// favorite and Y jumps to a random game, as in EmulationStation.
+    pub fn long_press(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        if !self.wants_hold(b) {
+            return fx;
+        }
+        match b {
+            Button::A => self.open_game_menu(ctx),
+            Button::X => self.toggle_favorite(ctx, &mut fx),
+            Button::Y => {
+                if let Some(v) = self.games.as_mut().filter(|v| !v.order.is_empty()) {
+                    v.cursor = (ctx.seed as usize) % v.order.len();
+                }
+            }
+            _ => {}
+        }
+        fx
+    }
+
+    /// Flips the favorite flag of the highlighted game (and of its copies elsewhere).
+    fn toggle_favorite(&mut self, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let Some(view) = self.games.as_mut() else { return };
+        let sys_idx = view.system;
+        let Some(&g) = view.order.get(view.cursor) else { return };
+        let sys = &mut ctx.systems[sys_idx];
+        sys.games[g].favorite = !sys.games[g].favorite;
+        let (path, fav) = (sys.games[g].path.clone(), sys.games[g].favorite);
+        // The same ROM also appears in groups and collections.
+        for other in ctx.systems.iter_mut().enumerate().filter(|(i, _)| *i != sys_idx).flat_map(|(_, s)| s.games.iter_mut()) {
+            if other.path == path {
+                other.favorite = fav;
+            }
+        }
+        let sys = &ctx.systems[sys_idx];
+        view.order = games::order(sys, view.sort, view.favorites_first);
+        view.cursor = view.order.iter().position(|&i| i == g).unwrap_or(0);
+        fx.push(Effect::SaveFavorites);
+    }
+
+    /// Existing file of a media tag of the game (`manual`, `magazine`, `map`), resolved like EmulationStation does.
+    fn media_file(game: &crate::scanner::Game, tag: &str) -> Option<std::path::PathBuf> {
+        let value = game.meta.as_ref()?.extra.get(tag)?;
+        let path = match value.strip_prefix("./") {
+            Some(rest) => game.path.parent()?.join(rest),
+            None => std::path::PathBuf::from(value),
+        };
+        path.is_file().then_some(path)
+    }
+
+    /// Enabled custom collections and whether the highlighted game is in each.
+    fn collection_states(&self, config: &Config, path: &std::path::Path) -> Vec<(String, bool)> {
+        self.lists.names().into_iter().filter(|n| collections::custom_enabled(&config.systems, n)).map(|n| {
+            let inside = self.lists.contains(&n, path);
+            (n, inside)
+        }).collect()
+    }
+
+    fn open_game_menu(&mut self, ctx: &mut Ctx) {
+        let Some(view) = self.games.as_ref() else { return };
+        let Some(sys) = ctx.systems.get(view.system) else { return };
+        let Some(game) = view.order.get(view.cursor).and_then(|&i| sys.games.get(i)) else { return };
+        let pdf = crate::manual::tools_available();
+        let facts = GameFacts {
+            name: game.name.clone(),
+            has_manual: pdf && Self::media_file(game, "manual").is_some(),
+            has_magazine: pdf && Self::media_file(game, "magazine").is_some(),
+            has_map: Self::media_file(game, "map").is_some(),
+            has_video: game.meta.as_ref().and_then(|m| m.video.as_ref()).is_some_and(|v| game.path.parent().is_some_and(|d| d.join(v.trim_start_matches("./")).is_file())),
+            appendable: !collections::is_derived(sys),
+            favorite: game.favorite,
+            collections: self.collection_states(ctx.config, &game.path),
+            in_collection: collections::list_name(sys).map(str::to_string),
+            has_features: self.features_available,
+        };
+        self.game_menu = Some(GameMenu::build(&facts));
+    }
+
+    fn handle_game_menu(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let Some(menu) = self.game_menu.as_mut() else { return };
+        match menu.handle(b) {
+            gamemenu::Outcome::Nothing => {}
+            gamemenu::Outcome::Close => {
+                let menu = self.game_menu.take();
+                self.game_menu = menu.and_then(GameMenu::back);
+            }
+            gamemenu::Outcome::Do(a) => self.game_action(a, ctx, fx),
+        }
+    }
+
+    fn game_action(&mut self, action: GameAction, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let Some(view) = self.games.as_ref() else { return };
+        let (system, cursor) = (view.system, view.cursor);
+        let Some(&index) = view.order.get(cursor) else { return };
+        let Some(game) = ctx.systems.get(system).and_then(|s| s.games.get(index)) else { return };
+        let path = game.path.clone();
+        match action {
+            GameAction::AddToCustom => {
+                let states = self.collection_states(ctx.config, &path);
+                self.game_menu = self.game_menu.take().map(|m| m.collection_list(&states));
+            }
+            GameAction::ViewManual | GameAction::ViewMagazine | GameAction::ViewMap => {
+                let tag = match action {
+                    GameAction::ViewManual => "manual",
+                    GameAction::ViewMagazine => "magazine",
+                    _ => "map",
+                };
+                self.game_menu = None;
+                match Self::media_file(game, tag) {
+                    Some(p) if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) => fx.push(Effect::ViewPdf(p)),
+                    _ => fx.push(Effect::Toast("NOT AVAILABLE YET".into())),
+                }
+            }
+            GameAction::Launch => {
+                self.game_menu = None;
+                fx.push(Effect::Launch { system, game: index });
+            }
+            GameAction::ToggleFavorite => {
+                self.game_menu = None;
+                self.toggle_favorite(ctx, fx);
+            }
+            GameAction::ToggleCollection(name) => {
+                self.game_menu = None;
+                fx.push(if self.lists.contains(&name, &path) { Effect::RemoveFromList { name, path } } else { Effect::AddToList { name, path } });
+            }
+            GameAction::Advanced => {
+                self.game_menu = None;
+                fx.push(Effect::OpenFeatures(FeatureTarget::Game { system, game: index }));
+            }
+            GameAction::FindSimilar | GameAction::DeleteGame | GameAction::Scrape | GameAction::EditMetadata | GameAction::ViewVideo | GameAction::ViewMedia => {
+                fx.push(Effect::Toast("NOT AVAILABLE YET".into()));
+            }
         }
     }
 
@@ -1153,6 +1303,10 @@ mod tests {
                 model: Model::default(),
             }
         }
+        fn long(&mut self, b: Button) -> Vec<Effect> {
+            let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], pads: &[], caps: Capabilities::default(), seed: 1 };
+            self.model.long_press(b, &mut ctx)
+        }
         fn press(&mut self, bs: &[Button]) -> Vec<Effect> {
             let mut all = vec![];
             for &b in bs {
@@ -1218,7 +1372,7 @@ mod tests {
     fn favorite_toggle_reorders_and_follows_game() {
         let mut f = Fx::new();
         f.press(&[PageDown, A, Down, Down]); // "Ba"
-        let fx = f.press(&[Y]);
+        let fx = f.long(X);
         assert_eq!(fx, vec![Effect::SaveFavorites]);
         let g = f.model.games.as_ref().unwrap();
         assert_eq!(g.cursor, 0); // favoritos primero
@@ -1260,7 +1414,8 @@ mod tests {
         list.collection = true;
         f.systems.push(list);
         f.model.system_cursor = 3;
-        f.press(&[PageDown, A, Y]);
+        f.press(&[PageDown, A]);
+        f.long(X);
         assert!(f.systems[3].games[0].favorite);
         assert!(f.systems[0].games[0].favorite, "the original game follows");
     }
@@ -1289,6 +1444,41 @@ mod tests {
         f.model.ask_game("Kodi".into(), "Aa".into(), 0, 1);
         assert_eq!(f.press(&[A]), vec![Effect::ReplaceForGame { system: 0, game: 1 }]);
         assert!(f.model.game_ask.is_none());
+    }
+
+    #[test]
+    fn holding_a_opens_the_game_menu_and_a_chooses() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A]);
+        assert!(f.model.wants_hold(A) && f.model.wants_hold(X) && !f.model.wants_hold(B));
+        assert!(f.long(A).is_empty());
+        let menu = f.model.game_menu.as_ref().expect("menu is open");
+        assert_eq!(menu.selected().map(|e| e.label.as_str()), Some("LAUNCH"));
+        assert!(!f.model.wants_hold(A), "no holds while the menu is open");
+        assert_eq!(f.press(&[A]), vec![Effect::Launch { system: 0, game: 0 }]);
+        assert!(f.model.game_menu.is_none());
+    }
+
+    #[test]
+    fn game_menu_toggles_favorite_and_closes_with_b() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A]);
+        f.long(A);
+        let fav = f.model.game_menu.as_ref().unwrap().entries().position(|e| e.action == GameAction::ToggleFavorite).unwrap();
+        f.press(&vec![Down; fav]);
+        assert_eq!(f.press(&[A]), vec![Effect::SaveFavorites]);
+        assert!(f.systems[0].games.iter().any(|g| g.favorite));
+        f.long(A);
+        assert!(f.press(&[B]).is_empty() && f.model.game_menu.is_none());
+    }
+
+    #[test]
+    fn x_and_y_held_follow_emulationstation() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A]);
+        assert!(f.press(&[X, Y]).is_empty(), "short X and Y do nothing here yet");
+        f.long(Y);
+        assert_eq!(f.model.games.as_ref().unwrap().cursor, 1, "seed 1 → second game");
     }
 
     #[test]
