@@ -117,6 +117,8 @@ struct State {
     app_flow: AppFlow,
     /// A button held on the game list: (button, since when). Short or long is decided on release or after `HOLD`.
     hold: Option<(Button, Instant)>,
+    /// A button whose long press already acted: its key repeats and release are ignored until it is let go.
+    spent: Option<Button>,
     viewer: Option<crate::viewer::Viewer>,
     /// Feature definitions (Retrobox's `emulator_options`), shader/decoration sets and where values are stored.
     features: FeatureCatalog,
@@ -631,6 +633,9 @@ impl State {
             }
             return;
         }
+        if self.spent == Some(b) {
+            return;
+        }
         if self.model.wants_hold(b) {
             if self.hold.is_none_or(|(h, _)| h != b) {
                 self.hold = Some((b, Instant::now()));
@@ -641,6 +646,9 @@ impl State {
     }
 
     fn release(&mut self, b: Button) {
+        if self.spent == Some(b) {
+            self.spent = None;
+        }
         if self.hold.is_some_and(|(h, _)| h == b) {
             self.hold = None;
             self.press(b);
@@ -653,6 +661,7 @@ impl State {
             return;
         }
         self.hold = None;
+        self.spent = Some(b);
         let power = self.platform.power_actions();
         let active = self.retrobox_active();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
@@ -893,6 +902,7 @@ pub fn run() -> Result<(), String> {
         app_children: Vec::new(),
         app_flow: AppFlow::Idle,
         hold: None,
+        spent: None,
         viewer: None,
         features,
         feature_locations,
@@ -1012,6 +1022,7 @@ pub fn run() -> Result<(), String> {
                 Input::Focus(f) => {
                     st.focused = f;
                     st.hold = None;
+                    st.spent = None;
                     st.drag = None;
                     if f {
                         // Drop stale presses made while another window had focus.
