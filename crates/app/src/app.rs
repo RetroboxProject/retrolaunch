@@ -68,6 +68,17 @@ struct State {
     caps_rx: Option<Receiver<Capabilities>>,
     req_tx: Sender<Request>,
     reply_rx: Receiver<Reply>,
+    /// A Players card being pressed or dragged with the mouse or a finger.
+    drag: Option<Drag>,
+}
+
+/// Pointer drag of a Players card. It only becomes a drag after moving a few
+/// pixels; released without moving it is an ordinary click.
+struct Drag {
+    from: usize,
+    start: crate::geom::Pt,
+    pos: crate::geom::Pt,
+    active: bool,
 }
 
 /// Writes `es_input.cfg` atomically, keeping a one-time backup of the original.
@@ -300,6 +311,14 @@ impl State {
     }
 }
 
+/// SDL window coordinates (points) → physical pixels (high DPI).
+fn to_pixels(gfx: &Gfx, p: crate::geom::Pt) -> crate::geom::Pt {
+    let (ww, _) = gfx.canvas.window().size();
+    let (pw, _) = gfx.size();
+    let s = pw as f32 / ww.max(1) as f32;
+    crate::geom::pt(p.x * s, p.y * s)
+}
+
 fn load_theme(themes: &Themes, id: &str) -> (Theme, Option<String>) {
     match themes.load(id) {
         Ok(t) => (t, None),
@@ -430,6 +449,7 @@ pub fn run() -> Result<(), String> {
         caps_rx: Some(caps_rx),
         req_tx,
         reply_rx,
+        drag: None,
     };
     if let Some(e) = err {
         st.toast(e);
@@ -532,6 +552,7 @@ pub fn run() -> Result<(), String> {
                 Input::Resized => st.theme_dirty = true,
                 Input::Focus(f) => {
                     st.focused = f;
+                    st.drag = None;
                     if f {
                         // Drop stale presses made while another window had focus.
                         continue;
@@ -540,13 +561,36 @@ pub fn run() -> Result<(), String> {
                 Input::Button(_) | Input::Click(_) if !st.focused => {}
                 Input::Button(b) if !loading => st.press(b),
                 Input::Click(p) if !loading => {
-                    // SDL coordinates (points) → physical pixels (high DPI).
-                    let (ww, _) = gfx.canvas.window().size();
-                    let (pw, _) = gfx.size();
-                    let s = pw as f32 / ww.max(1) as f32;
-                    let p = crate::geom::pt(p.x * s, p.y * s);
-                    if let Some(h) = ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h) {
-                        st.click(h);
+                    let p = to_pixels(&gfx, p);
+                    match ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h) {
+                        // Player cards may be dragged: decide on release whether it was a click.
+                        Some(retrolaunch_core::nav::Hit::Player(i)) if st.model.players.is_some() => {
+                            st.drag = Some(Drag { from: i, start: p, pos: p, active: false });
+                        }
+                        Some(h) => st.click(h),
+                        None => {}
+                    }
+                }
+                Input::PointerMove(p) => {
+                    let p = to_pixels(&gfx, p);
+                    let threshold = 10.0 * ui.k;
+                    if let Some(d) = st.drag.as_mut() {
+                        d.pos = p;
+                        d.active |= (p.x - d.start.x).hypot(p.y - d.start.y) > threshold;
+                    }
+                }
+                Input::PointerUp(p) => {
+                    let p = to_pixels(&gfx, p);
+                    if let Some(d) = st.drag.take() {
+                        if d.active {
+                            let target = ui.hits.iter().rev().find(|(r, _)| r.contains(p)).map(|(_, h)| *h);
+                            if let Some(retrolaunch_core::nav::Hit::Player(to)) = target {
+                                let fx = st.model.drag_players(d.from, to);
+                                st.apply(fx);
+                            }
+                        } else {
+                            st.click(retrolaunch_core::nav::Hit::Player(d.from));
+                        }
                     }
                 }
                 _ => {}
@@ -609,6 +653,7 @@ pub fn run() -> Result<(), String> {
             pads: &st.pad_entries,
             overlay: st.overlay.as_ref(),
             identify: st.identify.map(|(i, _)| i),
+            drag: st.drag.as_ref().filter(|d| d.active).map(|d| (d.from, d.pos)),
         };
         ui.draw(&mut gfx, &mut st.model, &view, dt);
         let target = if st.focused { 0.0 } else { 1.0 };

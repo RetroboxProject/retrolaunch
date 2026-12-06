@@ -1,7 +1,9 @@
 //! Players screen: one card per gamepad in player order. A card can be picked
-//! up and moved to change who is player 1, 2, …; pressing a pad's HOTKEY
-//! highlights its card so you can tell which physical pad is which.
+//! up (Y) or dragged with the mouse/finger and dropped on another one to change
+//! who is player 1, 2, …; pressing a pad's HOTKEY highlights its card so you can
+//! tell which physical pad is which. A remaps the pad; X configures the keyboard.
 
+use super::card::{CardSpec, Top, CARD_GAP, CARD_H, CARD_W};
 use super::{Ui, View};
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
@@ -14,69 +16,75 @@ impl Ui {
     pub(super) fn players(&mut self, g: &mut Gfx, screen: Rect, model: &Model, v: &View) {
         let Some(pv) = model.players else { return };
         let (k, c) = (self.k, self.theme.colors.clone());
-        g.fill_rrect(screen, 0.0, c.overlay);
-        let rows = v.pads.len().max(1).div_ceil(PLAYER_COLS) as f32;
-        let w = (1040.0 * k).min(screen.w - 40.0 * k);
-        let gap = 16.0 * k;
-        let card_w = (w - 48.0 * k - gap * (PLAYER_COLS as f32 - 1.0)) / PLAYER_COLS as f32;
-        let card_h = 230.0 * k;
-        let h = 120.0 * k + rows * card_h + (rows - 1.0) * gap + 70.0 * k;
-        let panel = Rect::from_center(screen.center(), w, h.min(screen.h - 30.0 * k));
-        self.card(g, panel, self.theme.metrics.radius_card * k, c.surface);
-        g.text_anchored("PLAYERS", FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
-        g.text_anchored(
-            "Press HOTKEY on a controller to find out which one it is",
-            FontId::Regular,
-            15.0 * k,
-            c.text_dim,
-            pt(panel.center().x, panel.y + 62.0 * k),
-            0.5,
-            0.5,
-        );
+        let cols = PLAYER_COLS.min(v.pads.len().max(1));
+        let rows = v.pads.len().max(1).div_ceil(PLAYER_COLS);
+        let (gap, cw, ch) = (CARD_GAP * k, CARD_W * k, CARD_H * k);
+        let w = cols as f32 * cw + (cols as f32 - 1.0) * gap + 64.0 * k;
+        let h = 100.0 * k + rows as f32 * ch + (rows as f32 - 1.0) * gap + 118.0 * k;
+        let panel = self.modal_panel(g, screen, w.max(560.0 * k), h, "PLAYERS", "Press HOTKEY on a controller to find out which one it is");
         if v.pads.is_empty() {
-            g.text_anchored("No controllers connected", FontId::Bold, 22.0 * k, c.text, panel.center(), 0.5, 0.5);
+            g.text_anchored("No controllers connected", FontId::Bold, 22.0 * k, c.text, pt(panel.center().x, panel.y + 100.0 * k + ch / 2.0), 0.5, 0.5);
         }
+        let origin_x = panel.center().x - (cols as f32 * cw + (cols as f32 - 1.0) * gap) / 2.0;
         let pulse = ((self.time * 7.0).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+        let slot = |i: usize| Rect::new(origin_x + (i % PLAYER_COLS) as f32 * (cw + gap), panel.y + 92.0 * k + (i / PLAYER_COLS) as f32 * (ch + gap), cw, ch);
+        // Card being dragged, drawn last so it floats above the others.
+        let mut floating = None;
         for (i, p) in v.pads.iter().enumerate() {
-            let (col, row) = ((i % PLAYER_COLS) as f32, (i / PLAYER_COLS) as f32);
-            let mut r = Rect::new(panel.x + 24.0 * k + col * (card_w + gap), panel.y + 92.0 * k + row * (card_h + gap), card_w, card_h);
+            let mut r = slot(i);
+            self.hits.push((r, Hit::Player(i)));
             let selected = pv.cursor == i;
-            let grabbed = selected && pv.grabbed;
-            let identified = v.identify == Some(p.instance);
-            if grabbed {
-                r = r.translate(0.0, -10.0 * k);
-            }
-            let base = if grabbed { c.accent } else { c.surface_alt };
-            if identified {
-                let halo = r.expand(8.0 * k);
-                g.fill_rrect(halo, self.theme.metrics.radius_tile * k, c.accent.with_alpha_mul(0.25 + 0.5 * pulse));
-            }
-            self.card(g, r, self.theme.metrics.radius_tile * k, base);
-            if selected {
-                g.stroke_rrect(r, self.theme.metrics.radius_tile * k, 3.5 * k, c.accent);
-            }
-            let (fg, dim) = if grabbed { (c.accent_text, c.accent_text.with_alpha_mul(0.8)) } else { (c.text, c.text_dim) };
-            // Player LEDs, Switch style: the first N lit.
-            let led = 12.0 * k;
-            for n in 0..4 {
-                let lit = n <= i.min(3);
-                let x = r.x + r.w / 2.0 - 2.0 * led * 1.5 + n as f32 * led * 1.5 + 0.5 * led * 0.5;
-                let color = if lit { if grabbed { c.accent_text } else { c.accent } } else { dim.with_alpha_mul(0.35) };
-                g.fill_rrect(Rect::new(x, r.y + 18.0 * k, led, led * 0.8), 3.0 * k, color);
-            }
-            g.text_anchored(&format!("PLAYER {}", i + 1), FontId::Bold, 18.0 * k, fg, pt(r.center().x, r.y + 56.0 * k), 0.5, 0.5);
-            g.icon(Icon::Gamepad, Rect::from_center(pt(r.center().x, r.y + 112.0 * k), 64.0 * k, 64.0 * k), if identified { c.accent } else { fg });
-            let name = g.ellipsize(&p.name, FontId::Bold, 15.0 * k, r.w - 20.0 * k);
-            g.text_anchored(&name, FontId::Bold, 15.0 * k, fg, pt(r.center().x, r.y + 172.0 * k), 0.5, 0.5);
+            let dragged = v.drag.filter(|(from, _)| *from == i);
+            let grabbed = (selected && pv.grabbed) || dragged.is_some();
             let status = match p.status {
                 PadStatus::Configured => "Configured",
                 PadStatus::Auto => "Auto (SDL)",
                 PadStatus::Unconfigured => "Not configured",
             };
-            g.text_anchored(status, FontId::Regular, 13.0 * k, dim, pt(r.center().x, r.y + 198.0 * k), 0.5, 0.5);
-            self.hits.push((r, Hit::Player(i)));
+            let label = format!("PLAYER {}", i + 1);
+            let lines = [status.to_string()];
+            let over = v.drag.is_some_and(|(from, at)| from != i && r.contains(at));
+            let mut spec = CardSpec::new(Icon::Gamepad, &p.name);
+            spec.label = &label;
+            spec.lines = &lines;
+            spec.top = Top::Leds(i);
+            spec.focused = selected || over;
+            spec.grabbed = grabbed;
+            spec.halo = if v.identify == Some(p.instance) { pulse } else if over { 1.0 } else { 0.0 };
+            if let Some((_, at)) = dragged {
+                // Leave an empty slot behind and let the card follow the pointer.
+                g.stroke_rrect(r, self.theme.metrics.radius_tile * k, 2.5 * k, c.text_dim.with_alpha_mul(0.4));
+                r = Rect::from_center(at, cw, ch);
+                floating = Some((r, i));
+                continue;
+            }
+            if pv.grabbed && selected {
+                r = r.translate(0.0, -10.0 * k);
+            }
+            self.draw_card(g, r, &spec);
         }
-        let hint = if pv.grabbed { "D-pad  Move      A  Drop      B  Drop" } else { "A  Pick up      X  Configure      B  Back" };
-        g.text_anchored(hint, FontId::Bold, 16.0 * k, c.text_dim, pt(panel.center().x, panel.bottom() - 28.0 * k), 0.5, 0.5);
+        if let Some((r, i)) = floating {
+            if let Some(p) = v.pads.get(i) {
+                let label = format!("PLAYER {}", i + 1);
+                let lines = [String::new()];
+                let mut spec = CardSpec::new(Icon::Gamepad, &p.name);
+                spec.label = &label;
+                spec.lines = &lines[..0];
+                spec.top = Top::Leds(i);
+                spec.grabbed = true;
+                spec.focused = true;
+                self.draw_card(g, r.translate(0.0, -8.0 * k), &spec);
+            }
+        }
+        // Keyboard setup lives under the cards, apart from the pads.
+        let label = "X   Configure keyboard";
+        let bw = g.text_width(label, FontId::Bold, 16.0 * k) + 70.0 * k;
+        let btn = Rect::from_center(pt(panel.center().x, panel.bottom() - 70.0 * k), bw, 40.0 * k);
+        g.fill_rrect(btn, btn.h / 2.0, c.text_dim.with_alpha_mul(0.16));
+        g.icon(Icon::Keyboard, Rect::from_center(pt(btn.x + 26.0 * k, btn.center().y), 22.0 * k, 22.0 * k), c.text);
+        g.text_anchored(label, FontId::Bold, 16.0 * k, c.text, pt(btn.x + 46.0 * k, btn.center().y), 0.0, 0.5);
+        self.hits.push((btn, Hit::KeyboardConfig));
+        let hint = if pv.grabbed { "D-pad  Move      A  Drop      B  Drop" } else { "A  Remap      Y  Move      B  Back" };
+        self.modal_hint(g, panel, hint);
     }
 }

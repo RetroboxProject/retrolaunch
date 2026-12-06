@@ -7,6 +7,7 @@
 //! * bottom dock (Apps, Settings, Power) reached with ↓
 //! * modal menus (Start = main menu, Select = options) on a stack
 
+use crate::cards;
 use crate::dashboard::{self, TileKind};
 use crate::games::{self, GameSort};
 use crate::launch;
@@ -53,8 +54,6 @@ pub enum MenuKind {
     GameOptions,
     Settings,
     SystemSort,
-    /// Gamepad list (dock → Controllers).
-    Controllers,
     Apps,
     Power,
     ConfirmPower(PowerAction),
@@ -78,9 +77,6 @@ pub enum MenuAction {
     CycleTheme,
     SetSystemSort(SortKey),
     ToggleRetrobox,
-    ConfigurePad(u32),
-    ConfigureKeyboard,
-    OpenPlayers,
     OpenSettings(Page),
     /// Cycle the emulator/core override (per game or per whole system).
     CycleEmulator { per_game: bool },
@@ -135,6 +131,12 @@ pub enum Hit {
     Player(usize),
     /// Row of the open settings page.
     Setting(usize),
+    /// Card of a settings page (Audio, Bluetooth, Network).
+    Card(usize),
+    /// Contextual control under the cards.
+    Control(usize),
+    /// "Configure keyboard" button of the Players screen.
+    KeyboardConfig,
     /// Key `(row, col)` of the on-screen keyboard.
     Key(usize, usize),
 }
@@ -345,6 +347,18 @@ impl Model {
                 let fx = self.settings.as_mut().map(|s| s.pointer(i)).unwrap_or_default();
                 return self.settings_effects(fx);
             }
+            Hit::Card(i) => {
+                let fx = self.settings.as_mut().map(|s| s.card_pointer(i)).unwrap_or_default();
+                return self.settings_effects(fx);
+            }
+            Hit::Control(i) => {
+                let fx = self.settings.as_mut().map(|s| s.control_pointer(i)).unwrap_or_default();
+                return self.settings_effects(fx);
+            }
+            Hit::KeyboardConfig => {
+                self.players = None;
+                return vec![Effect::ConfigureKeyboard];
+            }
             Hit::Key(row, col) => {
                 let fx = self.settings.as_mut().map(|s| s.keyboard_pointer(row, col)).unwrap_or_default();
                 return self.settings_effects(fx);
@@ -405,14 +419,7 @@ impl Model {
         let Some(v) = self.players.as_mut() else { return };
         v.cursor = v.cursor.min(n.saturating_sub(1));
         let c = v.cursor;
-        let target = match b {
-            Button::Left if c % PLAYER_COLS > 0 => Some(c - 1),
-            Button::Right if c + 1 < n && (c + 1) % PLAYER_COLS != 0 => Some(c + 1),
-            Button::Up if c >= PLAYER_COLS => Some(c - PLAYER_COLS),
-            Button::Down if c + PLAYER_COLS < n => Some(c + PLAYER_COLS),
-            _ => None,
-        };
-        if let Some(t) = target {
+        if let Some(t) = cards::grid_target(c, n, PLAYER_COLS, b) {
             if v.grabbed {
                 fx.push(Effect::SwapPlayers { a: c, b: t });
             }
@@ -420,16 +427,34 @@ impl Model {
             return;
         }
         match b {
-            Button::A if n > 0 => v.grabbed ^= true,
-            Button::X => {
+            // A remaps the pad under the cursor (or drops a picked-up card).
+            Button::A if v.grabbed => v.grabbed = false,
+            Button::A => {
                 if let Some(p) = ctx.pads.get(c) {
                     fx.push(Effect::ConfigurePad(p.instance));
                     self.players = None;
                 }
             }
+            // Y picks a card up to reorder the players.
+            Button::Y if n > 0 => v.grabbed ^= true,
+            Button::X => {
+                fx.push(Effect::ConfigureKeyboard);
+                self.players = None;
+            }
             Button::B if v.grabbed => v.grabbed = false,
             Button::B | Button::Start => self.players = None,
             _ => {}
+        }
+    }
+
+    /// A card was dragged with the mouse or a finger onto another one.
+    pub fn drag_players(&mut self, from: usize, to: usize) -> Vec<Effect> {
+        match self.players.as_mut() {
+            Some(v) if from != to => {
+                v.cursor = to;
+                vec![Effect::SwapPlayers { a: from, b: to }]
+            }
+            _ => Vec::new(),
         }
     }
 
@@ -472,7 +497,11 @@ impl Model {
             Button::A => {
                 let kind = match DockItem::ALL[i] {
                     DockItem::Apps => MenuKind::Apps,
-                    DockItem::Controllers => MenuKind::Controllers,
+                    // Controllers go straight to the player cards.
+                    DockItem::Controllers => {
+                        self.players = Some(PlayersView::default());
+                        return;
+                    }
                     DockItem::Settings => MenuKind::Settings,
                     DockItem::Power => MenuKind::Power,
                 };
@@ -606,7 +635,6 @@ impl Model {
             MenuKind::GameOptions => "OPTIONS".into(),
             MenuKind::Settings => "SETTINGS".into(),
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
-            MenuKind::Controllers => "CONTROLLERS".into(),
             MenuKind::Apps => "APPLICATIONS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
@@ -675,28 +703,6 @@ impl Model {
                         ));
                     }
                 }
-                v
-            }
-            MenuKind::Controllers => {
-                let mut v: Vec<MenuItem> = Vec::new();
-                if !env.pads.is_empty() {
-                    v.push(MenuItem::new("Players", OpenPlayers));
-                }
-                v.extend(env
-                    .pads
-                    .iter()
-                    .map(|p| {
-                        let st = match p.status {
-                            PadStatus::Configured => "Configured",
-                            PadStatus::Auto => "Auto (SDL)",
-                            PadStatus::Unconfigured => "Not configured",
-                        };
-                        MenuItem::with(p.name.clone(), st, ConfigurePad(p.instance))
-                    }));
-                if v.is_empty() {
-                    v.push(MenuItem::new("(no controllers connected)", Nothing));
-                }
-                v.push(MenuItem::new("Keyboard", ConfigureKeyboard));
                 v
             }
             MenuKind::SystemSort => SortKey::ALL
@@ -807,22 +813,10 @@ impl Model {
                 };
                 fx.push(Effect::SaveConfig);
             }
-            MenuAction::ConfigurePad(i) => {
-                self.menus.clear();
-                fx.push(Effect::ConfigurePad(i));
-            }
             MenuAction::OpenSettings(page) => {
                 let (screen, out) = settings::Screen::open(page);
                 self.settings = Some(screen);
                 fx.extend(self.settings_effects(out));
-            }
-            MenuAction::OpenPlayers => {
-                self.menus.clear();
-                self.players = Some(PlayersView::default());
-            }
-            MenuAction::ConfigureKeyboard => {
-                self.menus.clear();
-                fx.push(Effect::ConfigureKeyboard);
             }
             MenuAction::Power(a) => {
                 self.menus.clear();
@@ -1061,9 +1055,9 @@ mod players_tests {
     }
 
     #[test]
-    fn grabbed_card_swaps_with_neighbours() {
+    fn y_picks_up_and_neighbours_swap() {
         let mut m = open();
-        let fx = run(&mut m, 3, &[Button::A, Button::Right, Button::Right]);
+        let fx = run(&mut m, 3, &[Button::Y, Button::Right, Button::Right]);
         assert_eq!(fx, [Effect::SwapPlayers { a: 0, b: 1 }, Effect::SwapPlayers { a: 1, b: 2 }]);
         assert_eq!(m.players.unwrap().cursor, 2);
         run(&mut m, 3, &[Button::B]);
@@ -1073,10 +1067,38 @@ mod players_tests {
     }
 
     #[test]
-    fn x_opens_the_mapper_of_the_selected_pad() {
+    fn a_remaps_the_selected_pad_or_drops_a_grabbed_one() {
         let mut m = open();
-        let fx = run(&mut m, 3, &[Button::Right, Button::X]);
+        let fx = run(&mut m, 3, &[Button::Right, Button::A]);
         assert_eq!(fx, [Effect::ConfigurePad(1)]);
         assert!(m.players.is_none());
+        let mut m = open();
+        let fx = run(&mut m, 3, &[Button::Y, Button::A]);
+        assert!(fx.is_empty());
+        assert!(!m.players.unwrap().grabbed);
+    }
+
+    #[test]
+    fn x_configures_the_keyboard_even_without_pads() {
+        let mut m = open();
+        let fx = run(&mut m, 0, &[Button::X]);
+        assert_eq!(fx, [Effect::ConfigureKeyboard]);
+        assert!(m.players.is_none());
+    }
+
+    #[test]
+    fn dragging_a_card_swaps_it_with_the_target() {
+        let mut m = open();
+        assert_eq!(m.drag_players(0, 2), [Effect::SwapPlayers { a: 0, b: 2 }]);
+        assert_eq!(m.players.unwrap().cursor, 2);
+        assert!(m.drag_players(1, 1).is_empty());
+    }
+
+    #[test]
+    fn dock_controllers_opens_the_player_cards() {
+        let mut m = Model { focus: Focus::Dock(1), ..Model::default() };
+        run(&mut m, 2, &[Button::A]);
+        assert!(m.players.is_some());
+        assert!(m.menus.is_empty());
     }
 }

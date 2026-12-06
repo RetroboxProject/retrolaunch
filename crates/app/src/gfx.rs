@@ -32,6 +32,14 @@ pub enum Icon {
     ChevronRight,
     Gamepad,
     Dashboard,
+    Speaker,
+    Mic,
+    Wifi,
+    Ethernet,
+    Headset,
+    Keyboard,
+    Bluetooth,
+    Device,
 }
 
 #[allow(dead_code)] // Cover: for full-bleed backgrounds/box art
@@ -87,6 +95,16 @@ pub struct Gfx {
 
 fn sdl_color(c: Color) -> SColor {
     SColor::RGBA(c.r, c.g, c.b, c.a)
+}
+
+/// Appends an arc of circle `(cx, cy, r)` from `a0` to `a1` degrees (0° = east, clockwise on screen).
+fn arc(pb: &mut sk::PathBuilder, cx: f32, cy: f32, r: f32, a0: f32, a1: f32) {
+    let n = 24;
+    for i in 0..=n {
+        let a = (a0 + (a1 - a0) * i as f32 / n as f32).to_radians();
+        let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+        if i == 0 { pb.move_to(x, y) } else { pb.line_to(x, y) }
+    }
 }
 
 fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<sk::Path> {
@@ -599,6 +617,121 @@ impl Gfx {
                 if let Some(p) = pb.finish() {
                     out.push((p, false));
                 }
+            }
+            Icon::Speaker => {
+                let mut pb = sk::PathBuilder::new();
+                for (i, (x, y)) in [(3.0, 9.0), (7.0, 9.0), (12.0, 4.5), (12.0, 19.5), (7.0, 15.0), (3.0, 15.0)].into_iter().enumerate() {
+                    if i == 0 { pb.move_to(x * u, y * u) } else { pb.line_to(x * u, y * u) }
+                }
+                pb.close();
+                if let Some(p) = pb.finish() {
+                    out.push((p, true));
+                }
+                for r in [4.5, 8.0] {
+                    let mut pb = sk::PathBuilder::new();
+                    arc(&mut pb, 12.0 * u, 12.0 * u, r * u, -50.0, 50.0);
+                    if let Some(p) = pb.finish() {
+                        out.push((p, false));
+                    }
+                }
+                return (out, Some(1.9 * u));
+            }
+            Icon::Mic => {
+                if let Some(p) = rrect_path(8.5 * u, 2.5 * u, 7.0 * u, 12.0 * u, 3.5 * u) {
+                    out.push((p, true));
+                }
+                let mut pb = sk::PathBuilder::new();
+                arc(&mut pb, 12.0 * u, 11.0 * u, 6.5 * u, 0.0, 180.0);
+                if let Some(p) = pb.finish() {
+                    out.push((p, false));
+                }
+                let mut pb = sk::PathBuilder::new();
+                pb.move_to(12.0 * u, 17.5 * u);
+                pb.line_to(12.0 * u, 21.0 * u);
+                pb.move_to(8.5 * u, 21.0 * u);
+                pb.line_to(15.5 * u, 21.0 * u);
+                if let Some(p) = pb.finish() {
+                    out.push((p, false));
+                }
+                return (out, Some(1.9 * u));
+            }
+            Icon::Wifi => {
+                for r in [5.0, 9.0, 13.0] {
+                    let mut pb = sk::PathBuilder::new();
+                    arc(&mut pb, 12.0 * u, 19.5 * u, r * u, -135.0, -45.0);
+                    if let Some(p) = pb.finish() {
+                        out.push((p, false));
+                    }
+                }
+                let mut pb = sk::PathBuilder::new();
+                pb.push_circle(12.0 * u, 19.0 * u, 1.7 * u);
+                if let Some(p) = pb.finish() {
+                    out.push((p, true));
+                }
+                return (out, Some(2.0 * u));
+            }
+            Icon::Ethernet => {
+                if let Some(p) = rrect_path(3.5 * u, 5.0 * u, 17.0 * u, 11.0 * u, 2.0 * u) {
+                    out.push((p, false));
+                }
+                let mut pb = sk::PathBuilder::new();
+                for x in [8.0, 12.0, 16.0] {
+                    pb.move_to(x * u, 9.0 * u);
+                    pb.line_to(x * u, 12.5 * u);
+                }
+                pb.move_to(12.0 * u, 16.0 * u);
+                pb.line_to(12.0 * u, 20.0 * u);
+                pb.move_to(8.0 * u, 20.0 * u);
+                pb.line_to(16.0 * u, 20.0 * u);
+                if let Some(p) = pb.finish() {
+                    out.push((p, false));
+                }
+                return (out, Some(1.9 * u));
+            }
+            Icon::Headset => {
+                let mut pb = sk::PathBuilder::new();
+                arc(&mut pb, 12.0 * u, 13.0 * u, 8.0 * u, 180.0, 360.0);
+                if let Some(p) = pb.finish() {
+                    out.push((p, false));
+                }
+                for x in [3.0, 17.0] {
+                    if let Some(p) = rrect_path(x * u, 12.5 * u, 4.0 * u, 7.5 * u, 1.8 * u) {
+                        out.push((p, true));
+                    }
+                }
+                return (out, Some(2.0 * u));
+            }
+            Icon::Keyboard => {
+                if let Some(p) = rrect_path(2.0 * u, 6.0 * u, 20.0 * u, 12.0 * u, 2.5 * u) {
+                    out.push((p, false));
+                }
+                for (x, y, w) in [(5.0, 9.0, 2.0), (9.0, 9.0, 2.0), (13.0, 9.0, 2.0), (17.0, 9.0, 2.0), (5.0, 12.5, 2.0), (17.0, 12.5, 2.0), (8.5, 12.5, 7.0)] {
+                    if let Some(p) = rrect_path(x * u, y * u, w * u, 2.0 * u, 0.6 * u) {
+                        out.push((p, true));
+                    }
+                }
+                return (out, Some(1.8 * u));
+            }
+            Icon::Bluetooth => {
+                let mut pb = sk::PathBuilder::new();
+                for (i, (x, y)) in [(7.0, 7.5), (17.0, 16.5), (12.0, 21.0), (12.0, 3.0), (17.0, 7.5), (7.0, 16.5)].into_iter().enumerate() {
+                    if i == 0 { pb.move_to(x * u, y * u) } else { pb.line_to(x * u, y * u) }
+                }
+                if let Some(p) = pb.finish() {
+                    out.push((p, false));
+                }
+                return (out, Some(2.0 * u));
+            }
+            Icon::Device => {
+                if let Some(p) = rrect_path(6.0 * u, 2.5 * u, 12.0 * u, 19.0 * u, 3.0 * u) {
+                    out.push((p, false));
+                }
+                let mut pb = sk::PathBuilder::new();
+                pb.push_circle(12.0 * u, 17.5 * u, 1.3 * u);
+                if let Some(p) = pb.finish() {
+                    out.push((p, true));
+                }
+                return (out, Some(1.9 * u));
             }
             Icon::Dashboard => {
                 for (x, y, w, h) in [(3.0, 3.0, 11.0, 8.0), (16.0, 3.0, 5.0, 8.0), (3.0, 13.0, 5.0, 8.0), (10.0, 13.0, 11.0, 8.0)] {

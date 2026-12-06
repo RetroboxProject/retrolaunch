@@ -2,11 +2,12 @@
 //! keyboard, confirmations, video-mode trial). Drawn on top of everything,
 //! in the same card style as the menus.
 
+use super::card::{icon_for, CardSpec, Top, CARD_H};
 use super::Ui;
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
 use retrolaunch_core::nav::Hit;
-use retrolaunch_core::settings::{text, Dialog, Row, RowKind, Screen, TRIAL_SECS};
+use retrolaunch_core::settings::{text, Body, CardPage, ControlKind, Dialog, Row, RowKind, Screen, TRIAL_SECS};
 use retrolaunch_core::vkeyboard::{Key, Keyboard, Layer};
 use retrolaunch_theme::Color;
 
@@ -15,6 +16,11 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         // Nothing underneath may be clicked while this is open.
         self.hits.clear();
+        if let Body::Cards(page) = s.body() {
+            self.card_page(g, screen, s, &page);
+            self.settings_dialogs(g, screen, s);
+            return;
+        }
         g.fill_rrect(screen, 0.0, c.overlay);
         let rows = s.rows();
         let row_h = 48.0 * k;
@@ -48,6 +54,10 @@ impl Ui {
         let hint = page_hint(s);
         g.text_anchored(hint, FontId::Regular, 14.0 * k, c.text_dim, pt(panel.center().x, panel.bottom() - foot * 0.45), 0.5, 0.5);
 
+        self.settings_dialogs(g, screen, s);
+    }
+
+    fn settings_dialogs(&mut self, g: &mut Gfx, screen: Rect, s: &Screen) {
         match &s.dialog {
             Some(Dialog::Keyboard { purpose, keyboard }) => {
                 let retrolaunch_core::settings::KeyPurpose::WifiPassword { ssid } = purpose;
@@ -60,6 +70,54 @@ impl Ui {
             }
             None => {}
         }
+    }
+
+    /// Audio / Bluetooth / Network: a row of cards with contextual controls under it.
+    fn card_page(&mut self, g: &mut Gfx, screen: Rect, s: &Screen, page: &CardPage) {
+        let (k, c) = (self.k, self.theme.colors.clone());
+        let ctrl_h = 50.0 * k;
+        let controls_h = if page.controls.is_empty() { 0.0 } else { 14.0 * k + ctrl_h * page.controls.len() as f32 };
+        let h = 96.0 * k + CARD_H * k + controls_h + 70.0 * k;
+        let cards_w = (page.cards.len().clamp(2, 3) as f32) * 216.0 * k + 64.0 * k;
+        let subtitle = s.busy().filter(|b| b != &text::LOADING).map_or(page.subtitle.as_str(), |b| b);
+        let panel = self.modal_panel(g, screen, cards_w.max(640.0 * k), h, s.title(), subtitle);
+        let area = Rect::new(panel.x + 24.0 * k, panel.y + 84.0 * k, panel.w - 48.0 * k, CARD_H * k);
+        if page.cards.is_empty() {
+            let msg = page.empty.as_deref().unwrap_or(text::NONE);
+            g.text_anchored(msg, FontId::Bold, 22.0 * k, c.text_dim, area.center(), 0.5, 0.5);
+        }
+        let on_cards = page.control.is_none();
+        for (i, r) in self.card_row(g, area, page.cards.len(), page.cursor) {
+            let card = &page.cards[i];
+            let mut spec = CardSpec::new(icon_for(card.icon), &card.name);
+            spec.label = &card.label;
+            spec.value = card.value.as_deref();
+            spec.lines = &card.lines;
+            if let Some((t, tone)) = &card.badge {
+                spec.top = Top::Badge(t, *tone);
+            }
+            spec.dim = card.dim;
+            spec.focused = i == page.cursor;
+            spec.soft = !on_cards;
+            self.draw_card(g, r, &spec);
+            self.hits.push((r, Hit::Card(i)));
+        }
+        let mut y = area.bottom() + 14.0 * k;
+        for (i, ctrl) in page.controls.iter().enumerate() {
+            let row = Row {
+                label: ctrl.label.clone(),
+                value: Some(ctrl.value.clone()),
+                kind: match ctrl.kind {
+                    ControlKind::Choice => RowKind::Choice,
+                    ControlKind::Slider(p) => RowKind::Slider(p),
+                },
+            };
+            let rect = Rect::new(panel.x + 24.0 * k, y, panel.w - 48.0 * k, ctrl_h - 4.0 * k);
+            self.setting_row(g, rect, &row, page.control == Some(i));
+            self.hits.push((rect, Hit::Control(i)));
+            y += ctrl_h;
+        }
+        self.modal_hint(g, panel, &page.hints);
     }
 
     fn setting_row(&mut self, g: &mut Gfx, rect: Rect, row: &Row, selected: bool) {

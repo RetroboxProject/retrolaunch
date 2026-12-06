@@ -1,6 +1,7 @@
 //! Launcher views, parameterized by the theme. They draw the state of
 //! `core::nav::Model` and register click areas; they do not decide navigation.
 
+mod card;
 mod chrome;
 mod games;
 mod menu;
@@ -33,6 +34,8 @@ pub struct View<'a> {
     pub toast: Option<&'a str>,
     /// Per pad in player order: `(anything held, HOTKEY held)`.
     pub pad_activity: &'a [(bool, bool)],
+    /// Players card being dragged: `(index, pointer position in pixels)`.
+    pub drag: Option<(usize, crate::geom::Pt)>,
 }
 
 pub struct Ui {

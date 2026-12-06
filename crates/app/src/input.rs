@@ -31,6 +31,10 @@ pub enum Input {
     /// A button was pressed on a joystick (SDL instance id) that has no
     /// configuration. Never produced by the keyboard.
     Unconfigured(u32),
+    /// Pointer (mouse or finger) moved with the primary button held.
+    PointerMove(Pt),
+    /// Primary button released.
+    PointerUp(Pt),
     /// Text typed on the physical keyboard (only while a text field is open).
     Text(String),
     /// Backspace pressed while a text field is open.
@@ -373,6 +377,8 @@ impl Pads {
                 }
             }
             Event::MouseButtonDown { mouse_btn: MouseButton::Left, x, y, .. } => out.push(Input::Click(pt(*x as f32, *y as f32))),
+            Event::MouseButtonUp { mouse_btn: MouseButton::Left, x, y, .. } => out.push(Input::PointerUp(pt(*x as f32, *y as f32))),
+            Event::MouseMotion { mousestate, x, y, .. } if mousestate.left() => out.push(Input::PointerMove(pt(*x as f32, *y as f32))),
             Event::MouseButtonDown { mouse_btn: MouseButton::Right, .. } => out.push(Input::Button(Button::B)),
             Event::JoyDeviceAdded { which, .. } => self.add(*which),
             Event::JoyDeviceRemoved { which, .. } => {

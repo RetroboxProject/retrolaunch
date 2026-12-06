@@ -5,6 +5,7 @@
 //! the OS/UI translates keyboard, gamepad and mouse to [`input::Button`] and the
 //! [`nav`] model decides what happens. All navigation is testable without graphics.
 
+pub mod cards;
 pub mod config;
 pub mod dashboard;
 pub mod favorites;

@@ -8,6 +8,7 @@
 use crate::services::audio::Direction;
 use crate::services::{bluetooth::BtDevice, display, Capabilities, Domain, Reply, Request};
 use crate::services::{AudioState, BtState, DisplayState, NetState, WifiNetwork};
+use crate::cards;
 use crate::vkeyboard::{Keyboard, Outcome};
 use crate::Button;
 
@@ -54,6 +55,15 @@ pub mod text {
     pub const FORGET_QUESTION: &str = "Forget this network?";
     pub const REMOVE_QUESTION: &str = "Remove this device?";
     pub const KEEP_RESOLUTION: &str = "Keep this display setting?";
+    pub const NO_INTERNET: &str = "No internet";
+    pub const WIRED: &str = "Wired";
+    pub const DISCONNECTED: &str = "Disconnected";
+    pub const CHOOSE_NETWORK: &str = "Choose a network";
+    pub const BT_OFF: &str = "Bluetooth is off";
+    pub const OUTPUT_LABEL: &str = "OUTPUT";
+    pub const INPUT_LABEL: &str = "INPUT";
+    pub const DEVICE: &str = "Device";
+    pub const MUTED: &str = "Muted";
     pub const SAME_MODE: &str = "That screen already uses this resolution";
 }
 
@@ -121,7 +131,7 @@ impl Row {
     }
 }
 
-/// What a row does.
+/// What a row, card or control does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Act {
     Nothing,
@@ -132,16 +142,91 @@ enum Act {
     TogglePower,
     ScanBt,
     Device(usize),
-    CycleSink,
-    SinkVolume,
-    SinkMute,
-    CycleSource,
-    SourceVolume,
-    SourceMute,
+    /// Move focus from a card down to its controls.
+    EnterControls,
+    CycleDevice(Direction),
+    Volume(Direction),
+    Mute(Direction),
     TestSound,
     CycleOutput,
     CycleResolution,
     ApplyMode,
+}
+
+/// Emphasis of a card's badge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Good,
+    Neutral,
+    Info,
+}
+
+/// Large glyph of a card; the UI maps it to an icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardIcon {
+    Speaker,
+    Mic,
+    Wifi,
+    Ethernet,
+    Gamepad,
+    Headset,
+    Keyboard,
+    Bluetooth,
+    Device,
+}
+
+/// A focusable card (same widget as the Players cards).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    /// Small caps title above the icon (`OUTPUT`); may be empty.
+    pub label: String,
+    pub icon: CardIcon,
+    pub name: String,
+    /// Large value under the name (`41%`).
+    pub value: Option<String>,
+    /// Secondary text lines.
+    pub lines: Vec<String>,
+    pub badge: Option<(String, Tone)>,
+    /// Draw muted (disconnected, muted…).
+    pub dim: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ControlKind {
+    /// `< value >`
+    Choice,
+    /// Percentage bar.
+    Slider(u8),
+}
+
+/// A contextual control below the cards, bound to the focused card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Control {
+    pub label: String,
+    pub value: String,
+    pub kind: ControlKind,
+}
+
+/// A page made of a row of cards and optional controls (max two focus levels).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardPage {
+    pub subtitle: String,
+    pub cards: Vec<Card>,
+    pub controls: Vec<Control>,
+    pub cursor: usize,
+    /// `Some(i)` while focus is on control `i` instead of the cards.
+    pub control: Option<usize>,
+    /// Shown instead of cards when there are none.
+    pub empty: Option<String>,
+    /// Button help line.
+    pub hints: String,
+}
+
+/// What the UI draws for the current page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Body {
+    Rows(Vec<Row>),
+    Cards(CardPage),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +273,8 @@ pub struct Screen {
     pick: (usize, usize),
     /// Output and previous mode of an apply in flight.
     trial: Option<(String, String)>,
+    /// Focus on a card page's controls row (`Some(i)`) instead of its cards.
+    ctrl: Option<usize>,
 }
 
 impl Screen {
@@ -207,6 +294,7 @@ impl Screen {
             rescan: false,
             pick: (0, 0),
             trial: None,
+            ctrl: None,
         };
         let fx = s.push_page(page);
         (s, fx)
@@ -269,29 +357,11 @@ impl Screen {
         Some((o, display::resolutions(o)))
     }
 
+    /// Rows of a list page (Wi-Fi networks, Display); card pages have none.
     fn entries(&self) -> Vec<(Row, Act)> {
         use text::*;
-        let onoff = |b: bool| (if b { ON } else { OFF }).to_string();
         let mut v: Vec<(Row, Act)> = Vec::new();
         match self.page() {
-            None => {}
-            Some(Page::Network) => {
-                let Some(n) = &self.net else { return v };
-                let status = match (&n.ssid, n.wired) {
-                    (Some(s), _) => format!("{s}{}", if n.online { "" } else { " (no internet)" }),
-                    (None, true) => (if n.online { ONLINE } else { CONNECTED }).to_string(),
-                    (None, false) => NOT_CONNECTED.to_string(),
-                };
-                v.push((Row::new(STATUS, Some(status), RowKind::Info), Act::Nothing));
-                v.push((Row::new(IP_ADDRESS, Some(n.ip.clone().unwrap_or_else(|| "-".into())), RowKind::Info), Act::Nothing));
-                v.push((Row::new(HOSTNAME, Some(n.hostname.clone()), RowKind::Info), Act::Nothing));
-                if n.wifi_available {
-                    v.push((Row::new(WIFI, Some(onoff(n.wifi_enabled)), RowKind::Toggle(n.wifi_enabled)), Act::ToggleWifi));
-                    if n.wifi_enabled {
-                        v.push((Row::new(WIFI_NETWORKS_ROW, None, RowKind::Action), Act::OpenWifiList));
-                    }
-                }
-            }
             Some(Page::WifiList) => {
                 for (i, w) in self.wifi.iter().flatten().enumerate() {
                     let value = w.active.then(|| CONNECTED.to_string());
@@ -302,39 +372,6 @@ impl Screen {
                 }
                 v.push((Row::new(REFRESH, None, RowKind::Action), Act::ScanWifi));
             }
-            Some(Page::Bluetooth) => {
-                let Some(b) = &self.bt else { return v };
-                if !b.available {
-                    v.push((Row::new(NO_ADAPTER, None, RowKind::Info), Act::Nothing));
-                    return v;
-                }
-                v.push((Row::new(BLUETOOTH_ROW, Some(onoff(b.powered)), RowKind::Toggle(b.powered)), Act::TogglePower));
-                if b.powered {
-                    v.push((Row::new(SCAN_DEVICES, None, RowKind::Action), Act::ScanBt));
-                    for (i, d) in b.devices.iter().enumerate() {
-                        v.push((Row::new(&d.name, device_value(d), RowKind::Device { connected: d.connected, paired: d.paired, gamepad: d.is_gamepad() }), Act::Device(i)));
-                    }
-                    if b.devices.is_empty() {
-                        v.push((Row::new(NO_DEVICES, None, RowKind::Info), Act::Nothing));
-                    }
-                }
-            }
-            Some(Page::Audio) => {
-                let Some(a) = &self.audio else { return v };
-                let sink = a.default_sink();
-                v.push((Row::new(OUTPUT, Some(sink.map_or(NONE.to_string(), |d| d.name.clone())), RowKind::Choice), Act::CycleSink));
-                if let Some(d) = sink {
-                    v.push((Row::new(VOLUME, Some(format!("{}%", d.volume)), RowKind::Slider(d.volume)), Act::SinkVolume));
-                    v.push((Row::new(MUTE, Some(onoff(d.muted)), RowKind::Toggle(d.muted)), Act::SinkMute));
-                }
-                v.push((Row::new(TEST_SOUND, None, RowKind::Action), Act::TestSound));
-                let src = a.default_source();
-                v.push((Row::new(INPUT, Some(src.map_or(NONE.to_string(), |d| d.name.clone())), RowKind::Choice), Act::CycleSource));
-                if let Some(d) = src {
-                    v.push((Row::new(INPUT_VOLUME, Some(format!("{}%", d.volume)), RowKind::Slider(d.volume)), Act::SourceVolume));
-                    v.push((Row::new(MUTE, Some(onoff(d.muted)), RowKind::Toggle(d.muted)), Act::SourceMute));
-                }
-            }
             Some(Page::Display) => {
                 if let Some((o, modes)) = self.output_and_modes() {
                     let multi = self.display.as_ref().is_some_and(|d| d.outputs.len() > 1);
@@ -344,8 +381,109 @@ impl Screen {
                     v.push((Row::new(APPLY, None, RowKind::Action), Act::ApplyMode));
                 }
             }
+            _ => {}
         }
         v
+    }
+
+    fn is_card_page(&self) -> bool {
+        matches!(self.page(), Some(Page::Network | Page::Bluetooth | Page::Audio))
+    }
+
+    /// What the UI should draw for the current page.
+    pub fn body(&self) -> Body {
+        if self.is_card_page() { Body::Cards(self.card_layout().0) } else { Body::Rows(self.rows()) }
+    }
+
+    /// Card page with the action behind each card and control.
+    fn card_layout(&self) -> (CardPage, Vec<Act>, Vec<Act>) {
+        use text::*;
+        let mut page = CardPage { subtitle: String::new(), cards: vec![], controls: vec![], cursor: self.cursor(), control: self.ctrl, empty: None, hints: String::new() };
+        let (mut card_acts, mut ctrl_acts) = (Vec::new(), Vec::new());
+        let loading = |data_missing: bool| data_missing.then(|| LOADING.to_string());
+        match self.page() {
+            Some(Page::Network) => {
+                page.hints = "A Wi-Fi networks   Y Wi-Fi on/off   B Back".into();
+                match &self.net {
+                    None => page.empty = loading(true),
+                    Some(n) => {
+                        let (icon, name, state, tone) = match (&n.ssid, n.wired) {
+                            (Some(ssid), _) => (CardIcon::Wifi, ssid.clone(), if n.online { CONNECTED } else { NO_INTERNET }, if n.online { Tone::Good } else { Tone::Neutral }),
+                            (None, true) => (CardIcon::Ethernet, WIRED.to_string(), if n.online { CONNECTED } else { NO_INTERNET }, if n.online { Tone::Good } else { Tone::Neutral }),
+                            (None, false) => (CardIcon::Wifi, NOT_CONNECTED.to_string(), DISCONNECTED, Tone::Neutral),
+                        };
+                        let detail = [n.ip.clone(), (!n.hostname.is_empty()).then(|| n.hostname.clone())].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                        page.cards.push(Card { label: STATUS.to_uppercase(), icon, name, value: None, lines: vec![detail].into_iter().filter(|d| !d.is_empty()).collect(), badge: Some((state.to_string(), tone)), dim: n.ssid.is_none() && !n.wired });
+                        let usable = n.wifi_available && n.wifi_enabled;
+                        card_acts.push(if usable { Act::OpenWifiList } else { Act::Nothing });
+                        if usable {
+                            page.cards.push(Card { label: WIFI.to_uppercase(), icon: CardIcon::Wifi, name: WIFI_NETWORKS_ROW.into(), value: None, lines: vec![CHOOSE_NETWORK.into()], badge: Some((ON.into(), Tone::Info)), dim: false });
+                            card_acts.push(Act::OpenWifiList);
+                        }
+                        page.subtitle = match (n.wifi_available, n.wifi_enabled) {
+                            (false, _) => String::new(),
+                            (true, true) => "Wi-Fi is on · Press Y to turn it off".into(),
+                            (true, false) => "Wi-Fi is off · Press Y to turn it on".into(),
+                        };
+                    }
+                }
+            }
+            Some(Page::Bluetooth) => {
+                page.hints = "A Connect   X Scan   Y On/off   Select Forget   B Back".into();
+                match &self.bt {
+                    None => page.empty = loading(true),
+                    Some(b) if !b.available => page.empty = Some(NO_ADAPTER.into()),
+                    Some(b) => {
+                        page.subtitle = if self.busy() == Some(SCANNING_BT) {
+                            SCANNING_BT.into()
+                        } else if b.powered {
+                            "Bluetooth is ON · Press Y to turn it off".into()
+                        } else {
+                            "Bluetooth is OFF · Press Y to turn it on".into()
+                        };
+                        if !b.powered {
+                            page.empty = Some(BT_OFF.into());
+                        } else if b.devices.is_empty() {
+                            page.empty = Some(NO_DEVICES.into());
+                        }
+                        let show = if b.powered { &b.devices[..] } else { &[] };
+                        for (i, d) in show.iter().enumerate() {
+                            page.cards.push(device_card(d));
+                            card_acts.push(Act::Device(i));
+                        }
+                    }
+                }
+            }
+            Some(Page::Audio) => {
+                page.hints = "X Mute   Y Test sound   B Back".into();
+                page.subtitle = "Left/Right to switch card · Down for device and volume".into();
+                match &self.audio {
+                    None => page.empty = loading(true),
+                    Some(a) => {
+                        for (dir, label, icon) in [(Direction::Output, OUTPUT_LABEL, CardIcon::Speaker), (Direction::Input, INPUT_LABEL, CardIcon::Mic)] {
+                            let dev = if dir == Direction::Output { a.default_sink() } else { a.default_source() };
+                            let (name, value, dim) = match dev {
+                                Some(d) => (d.name.clone(), Some(if d.muted { MUTED.to_string() } else { format!("{}%", d.volume) }), d.muted),
+                                None => (NONE.to_string(), None, true),
+                            };
+                            page.cards.push(Card { label: label.into(), icon, name, value, lines: vec![], badge: None, dim });
+                            card_acts.push(Act::EnterControls);
+                        }
+                        let dir = if self.cursor() == 0 { Direction::Output } else { Direction::Input };
+                        if let Some(d) = if dir == Direction::Output { a.default_sink() } else { a.default_source() } {
+                            page.controls.push(Control { label: DEVICE.into(), value: d.name.clone(), kind: ControlKind::Choice });
+                            ctrl_acts.push(Act::CycleDevice(dir));
+                            page.controls.push(Control { label: VOLUME.into(), value: format!("{}%", d.volume), kind: ControlKind::Slider(d.volume) });
+                            ctrl_acts.push(Act::Volume(dir));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        page.cursor = page.cursor.min(page.cards.len().saturating_sub(1));
+        page.control = self.ctrl.filter(|i| *i < page.controls.len());
+        (page, card_acts, ctrl_acts)
     }
 
     /// Rows of the current page.
@@ -359,6 +497,9 @@ impl Screen {
     pub fn handle(&mut self, b: Button) -> Vec<Effect> {
         if self.dialog.is_some() {
             return self.handle_dialog(b);
+        }
+        if self.is_card_page() {
+            return self.handle_cards(b);
         }
         let n = self.rows().len().max(1);
         let c = self.cursor().min(n - 1);
@@ -376,6 +517,102 @@ impl Screen {
             _ => {}
         }
         Vec::new()
+    }
+
+    /// Buttons on a card page: ←/→ between cards (or adjust the focused control),
+    /// ↓/↑ between the cards and their controls, A activate, X/Y/Select page shortcuts.
+    fn handle_cards(&mut self, b: Button) -> Vec<Effect> {
+        let (page, card_acts, ctrl_acts) = self.card_layout();
+        let (n, nk) = (page.cards.len(), page.controls.len());
+        match b {
+            Button::Left | Button::Right => {
+                let dir = if b == Button::Left { -1 } else { 1 };
+                match page.control {
+                    Some(i) => return self.run_act(ctrl_acts.get(i).cloned().unwrap_or(Act::Nothing), dir),
+                    None => {
+                        if let Some(t) = cards::grid_target(page.cursor, n, n.max(1), b) {
+                            self.set_cursor(t);
+                        }
+                    }
+                }
+            }
+            Button::Down => match page.control {
+                None if nk > 0 && n > 0 => self.ctrl = Some(0),
+                Some(i) if i + 1 < nk => self.ctrl = Some(i + 1),
+                _ => {}
+            },
+            Button::Up => self.ctrl = match page.control {
+                Some(0) | None => None,
+                Some(i) => Some(i - 1),
+            },
+            Button::A => {
+                let act = match page.control {
+                    Some(i) => ctrl_acts.get(i),
+                    None => card_acts.get(page.cursor),
+                };
+                return self.run_act(act.cloned().unwrap_or(Act::Nothing), 0);
+            }
+            Button::B | Button::Start => {
+                self.ctrl = None;
+                self.pages.pop();
+            }
+            Button::X | Button::Y | Button::Select => return self.card_shortcut(b, page.cursor, &card_acts),
+            _ => {}
+        }
+        Vec::new()
+    }
+
+    /// X / Y / Select on a card page (see the hint line of each page).
+    fn card_shortcut(&mut self, b: Button, cursor: usize, card_acts: &[Act]) -> Vec<Effect> {
+        match (self.page(), b) {
+            (Some(Page::Audio), Button::X) => self.run_act(Act::Mute(self.audio_dir(cursor)), 0),
+            (Some(Page::Audio), Button::Y) => self.run_act(Act::TestSound, 0),
+            (Some(Page::Bluetooth), Button::X) => self.run_act(Act::ScanBt, 0),
+            (Some(Page::Bluetooth), Button::Y) => self.run_act(Act::TogglePower, 0),
+            (Some(Page::Bluetooth), Button::Select) => {
+                if let Some(Act::Device(i)) = card_acts.get(cursor) {
+                    self.ask_remove(*i);
+                }
+                Vec::new()
+            }
+            (Some(Page::Network), Button::Y) if self.net.as_ref().is_some_and(|n| n.wifi_available) => self.run_act(Act::ToggleWifi, 0),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Audio cards: 0 is the output, 1 the input.
+    fn audio_dir(&self, card: usize) -> Direction {
+        if card == 0 { Direction::Output } else { Direction::Input }
+    }
+
+    fn ask_remove(&mut self, i: usize) {
+        if let Some(d) = self.bt.as_ref().and_then(|b| b.devices.get(i)).filter(|d| d.paired) {
+            self.dialog = Some(Dialog::Confirm { question: text::REMOVE_QUESTION.into(), subject: d.name.clone(), on_yes: Request::BtRemove(d.address.clone()) });
+        }
+    }
+
+    /// Mouse/touch on a card: focus it and activate.
+    pub fn card_pointer(&mut self, i: usize) -> Vec<Effect> {
+        let (page, card_acts, _) = self.card_layout();
+        if self.dialog.is_some() || i >= page.cards.len() {
+            return Vec::new();
+        }
+        self.ctrl = None;
+        self.set_cursor(i);
+        self.run_act(card_acts.get(i).cloned().unwrap_or(Act::Nothing), 0)
+    }
+
+    /// Mouse/touch on a control: focus it (a choice also steps forward).
+    pub fn control_pointer(&mut self, i: usize) -> Vec<Effect> {
+        let (page, _, ctrl_acts) = self.card_layout();
+        if self.dialog.is_some() || i >= page.controls.len() {
+            return Vec::new();
+        }
+        self.ctrl = Some(i);
+        match page.controls[i].kind {
+            ControlKind::Choice => self.run_act(ctrl_acts[i].clone(), 0),
+            ControlKind::Slider(_) => Vec::new(),
+        }
     }
 
     /// Moves the cursor to the next row that does something, wrapping around.
@@ -510,28 +747,29 @@ impl Screen {
     /// X: forget a saved network / remove a paired device (asks first).
     fn secondary(&mut self, c: usize) -> Vec<Effect> {
         let Some((_, act)) = self.entries().into_iter().nth(c) else { return Vec::new() };
-        match act {
-            Act::Wifi(i) => {
-                if let Some(w) = self.wifi.as_ref().and_then(|l| l.get(i)).filter(|w| w.saved) {
-                    self.dialog = Some(Dialog::Confirm { question: text::FORGET_QUESTION.into(), subject: w.ssid.clone(), on_yes: Request::NetForget(w.ssid.clone()) });
-                }
+        if let Act::Wifi(i) = act {
+            if let Some(w) = self.wifi.as_ref().and_then(|l| l.get(i)).filter(|w| w.saved) {
+                self.dialog = Some(Dialog::Confirm { question: text::FORGET_QUESTION.into(), subject: w.ssid.clone(), on_yes: Request::NetForget(w.ssid.clone()) });
             }
-            Act::Device(i) => {
-                if let Some(d) = self.bt.as_ref().and_then(|b| b.devices.get(i)).filter(|d| d.paired) {
-                    self.dialog = Some(Dialog::Confirm { question: text::REMOVE_QUESTION.into(), subject: d.name.clone(), on_yes: Request::BtRemove(d.address.clone()) });
-                }
-            }
-            _ => {}
         }
         Vec::new()
     }
 
-    /// `dir`: 0 = A (activate), -1/+1 = ←/→.
+    /// Row `c` of a list page. `dir`: 0 = A (activate), -1/+1 = ←/→.
     fn act(&mut self, c: usize, dir: i32) -> Vec<Effect> {
         let Some((_, act)) = self.entries().into_iter().nth(c) else { return Vec::new() };
+        self.run_act(act, dir)
+    }
+
+    fn run_act(&mut self, act: Act, dir: i32) -> Vec<Effect> {
         let step = if dir == 0 { 1 } else { dir };
         match act {
-            Act::Nothing => Vec::new(),
+            Act::Nothing | Act::EnterControls => {
+                if act == Act::EnterControls && self.ctrl.is_none() && !self.card_layout().0.controls.is_empty() {
+                    self.ctrl = Some(0);
+                }
+                Vec::new()
+            }
             Act::ToggleWifi => {
                 let on = !self.net.as_ref().is_some_and(|n| n.wifi_enabled);
                 vec![self.request(Request::NetSetWifi(on), text::WORKING)]
@@ -543,19 +781,19 @@ impl Screen {
             Act::Wifi(i) if dir == 0 => self.pick_wifi(i),
             Act::Wifi(_) => Vec::new(),
             Act::TogglePower => {
+                if !self.bt.as_ref().is_some_and(|b| b.available) {
+                    return Vec::new();
+                }
                 let on = !self.bt.as_ref().is_some_and(|b| b.powered);
                 vec![self.request(Request::BtSetPower(on), text::WORKING)]
             }
-            Act::ScanBt if dir == 0 => vec![self.request(Request::BtScan, text::SCANNING_BT)],
+            Act::ScanBt if self.bt.as_ref().is_some_and(|b| b.powered) => vec![self.request(Request::BtScan, text::SCANNING_BT)],
             Act::ScanBt => Vec::new(),
             Act::Device(i) if dir == 0 => self.pick_device(i),
             Act::Device(_) => Vec::new(),
-            Act::CycleSink => self.cycle_audio(Direction::Output, step),
-            Act::CycleSource => self.cycle_audio(Direction::Input, step),
-            Act::SinkVolume => self.volume(Direction::Output, dir),
-            Act::SourceVolume => self.volume(Direction::Input, dir),
-            Act::SinkMute => self.mute(Direction::Output),
-            Act::SourceMute => self.mute(Direction::Input),
+            Act::CycleDevice(d) => self.cycle_audio(d, step),
+            Act::Volume(d) => self.volume(d, dir),
+            Act::Mute(d) => self.mute(d),
             Act::TestSound if dir == 0 => vec![self.request(Request::AudioTest, text::WORKING)],
             Act::TestSound => Vec::new(),
             Act::CycleOutput => {
@@ -720,16 +958,26 @@ impl Screen {
     }
 }
 
-fn device_value(d: &BtDevice) -> Option<String> {
-    Some(
-        match (d.connected, d.paired) {
-            (true, _) => "Connected",
-            (false, true) => "Paired",
-            (false, false) => "",
-        }
-        .to_string(),
-    )
-    .filter(|s| !s.is_empty())
+fn device_card(d: &BtDevice) -> Card {
+    use crate::services::bluetooth::DeviceKind;
+    let (icon, kind) = match d.kind() {
+        DeviceKind::Gamepad => (CardIcon::Gamepad, "Gamepad"),
+        DeviceKind::Headset => (CardIcon::Headset, "Headset"),
+        DeviceKind::Speaker => (CardIcon::Speaker, "Speaker"),
+        DeviceKind::Keyboard => (CardIcon::Keyboard, "Keyboard"),
+        DeviceKind::Pointer => (CardIcon::Bluetooth, "Pointer"),
+        DeviceKind::Other => (CardIcon::Device, "Device"),
+    };
+    let badge = match (d.connected, d.paired) {
+        (true, _) => ("Connected", Tone::Good),
+        (false, true) => ("Paired", Tone::Neutral),
+        (false, false) => ("New", Tone::Info),
+    };
+    let mut lines = vec![kind.to_string()];
+    if let Some(p) = d.battery {
+        lines.push(format!("Battery {p}%"));
+    }
+    Card { label: String::new(), icon, name: d.name.clone(), value: None, lines, badge: Some((badge.0.into(), badge.1)), dim: !d.connected }
 }
 
 #[cfg(test)]
@@ -763,42 +1011,8 @@ mod tests {
         assert_eq!(s.busy(), Some(text::LOADING));
     }
 
-    #[test]
-    fn network_page_rows_and_wifi_toggle() {
-        let mut s = open(Page::Network);
-        s.reply(Reply::Net(net(Some("Home"))));
-        assert_eq!(s.busy(), None);
-        let rows = s.rows();
-        assert_eq!(rows[0].value.as_deref(), Some("Home"));
-        assert_eq!(rows[1].value.as_deref(), Some("10.0.0.2"));
-        // The cursor starts on the first row that does something: the Wi-Fi toggle.
-        let fx = s.handle(Button::Left);
-        assert_eq!(requests(&fx), [&Request::NetSetWifi(false)]);
-    }
 
-    #[test]
-    fn wifi_row_hidden_when_disabled() {
-        let mut s = open(Page::Network);
-        let mut n = net(None);
-        n.wifi_enabled = false;
-        s.reply(Reply::Net(n));
-        assert!(!s.rows().iter().any(|r| r.label == text::WIFI_NETWORKS_ROW));
-    }
 
-    #[test]
-    fn opens_wifi_list_and_scans() {
-        let mut s = open(Page::Network);
-        s.reply(Reply::Net(net(None)));
-        s.handle(Button::Down);
-        let fx = s.handle(Button::A);
-        assert_eq!(requests(&fx), [&Request::NetScan]);
-        assert_eq!(s.page(), Some(Page::WifiList));
-        // Back returns to the network page.
-        s.handle(Button::B);
-        assert_eq!(s.page(), Some(Page::Network));
-        s.handle(Button::B);
-        assert!(s.is_closed());
-    }
 
     #[test]
     fn secure_unsaved_network_asks_for_password() {
@@ -882,82 +1096,18 @@ mod tests {
     }
 
     fn dev(name: &str, paired: bool, connected: bool) -> BtDevice {
-        BtDevice { address: "AA:BB:CC:DD:EE:FF".into(), name: name.into(), paired, connected, icon: "input-gaming".into() }
+        BtDevice { address: "AA:BB:CC:DD:EE:FF".into(), name: name.into(), paired, connected, icon: "input-gaming".into(), battery: Some(80) }
     }
 
-    #[test]
-    fn bluetooth_toggle_scan_and_device_actions() {
-        let mut s = open(Page::Bluetooth);
-        s.reply(Reply::Bt(BtState { available: true, powered: true, devices: vec![dev("Pad", true, false), dev("Buds", true, true)] }));
-        // Row 0: toggle; row 1: scan; rows 2..: devices.
-        let fx = s.handle(Button::Right);
-        assert_eq!(requests(&fx), [&Request::BtSetPower(false)]);
-        s.handle(Button::Down);
-        assert_eq!(requests(&s.handle(Button::A)), [&Request::BtScan]);
-        s.handle(Button::Down);
-        assert_eq!(requests(&s.handle(Button::A)), [&Request::BtConnect("AA:BB:CC:DD:EE:FF".into())]);
-        s.handle(Button::Down);
-        assert_eq!(requests(&s.handle(Button::A)), [&Request::BtDisconnect("AA:BB:CC:DD:EE:FF".into())]);
-        s.handle(Button::X);
-        assert!(matches!(s.dialog, Some(Dialog::Confirm { on_yes: Request::BtRemove(_), .. })));
-    }
 
-    #[test]
-    fn bluetooth_without_adapter_or_power() {
-        let mut s = open(Page::Bluetooth);
-        s.reply(Reply::Bt(BtState::default()));
-        assert_eq!(s.rows()[0].label, text::NO_ADAPTER);
-        s.reply(Reply::Bt(BtState { available: true, powered: false, devices: vec![] }));
-        assert_eq!(s.rows().len(), 1);
-        assert!(s.handle(Button::Select).is_empty());
-    }
 
     fn audio_state() -> AudioState {
         let d = |id: &str, name: &str, vol, def| AudioDevice { id: id.into(), name: name.into(), volume: vol, muted: false, default: def };
         AudioState { sinks: vec![d("1", "Analog", 35, false), d("2", "HDMI", 40, true)], sources: vec![d("9", "Mic", 20, true)] }
     }
 
-    #[test]
-    fn audio_volume_steps_and_clamps() {
-        let mut s = open(Page::Audio);
-        s.reply(Reply::Audio(audio_state()));
-        s.handle(Button::Down); // volume
-        let fx = s.handle(Button::Right);
-        assert_eq!(requests(&fx), [&Request::AudioSetVolume { dir: Direction::Output, id: "2".into(), percent: 45 }]);
-        // Optimistic update.
-        assert_eq!(s.rows()[1].kind, RowKind::Slider(45));
-        for _ in 0..30 {
-            s.handle(Button::Right);
-        }
-        assert_eq!(s.rows()[1].kind, RowKind::Slider(100));
-        for _ in 0..30 {
-            s.handle(Button::Left);
-        }
-        assert_eq!(s.rows()[1].kind, RowKind::Slider(0));
-    }
 
-    #[test]
-    fn audio_cycles_output_and_tests_sound() {
-        let mut s = open(Page::Audio);
-        s.reply(Reply::Audio(audio_state()));
-        let fx = s.handle(Button::A);
-        assert_eq!(requests(&fx), [&Request::AudioSetDefault { dir: Direction::Output, id: "1".into() }]);
-        // Rows: output, volume, mute, test.
-        for _ in 0..3 {
-            s.handle(Button::Down);
-        }
-        assert_eq!(requests(&s.handle(Button::A)), [&Request::AudioTest]);
-    }
 
-    #[test]
-    fn audio_mute_toggle() {
-        let mut s = open(Page::Audio);
-        s.reply(Reply::Audio(audio_state()));
-        s.handle(Button::Down);
-        s.handle(Button::Down);
-        let fx = s.handle(Button::A);
-        assert_eq!(requests(&fx), [&Request::AudioToggleMute { dir: Direction::Output, id: "2".into() }]);
-    }
 
     fn display_state() -> DisplayState {
         let m = |w, h, cur| Mode { width: w, height: h, refresh: 60.0, current: cur, preferred: false };
@@ -1045,24 +1195,198 @@ mod tests {
     }
 
     #[test]
-    fn pointer_selects_then_activates() {
-        let mut s = open(Page::Audio);
-        s.reply(Reply::Audio(audio_state()));
-        let fx = s.pointer(3);
-        assert_eq!(requests(&fx), [&Request::AudioTest]);
-        assert_eq!(s.cursor(), 3);
+    fn pointer_selects_then_activates_a_row() {
+        let mut s = open(Page::WifiList);
+        s.reply(Reply::Wifi(vec![wifi("A", false, false, false), wifi("B", false, false, false)]));
+        let fx = s.pointer(1);
+        assert_eq!(requests(&fx), [&Request::NetConnect { ssid: "B".into(), password: None }]);
+        assert_eq!(s.cursor(), 1);
     }
 
     #[test]
-    fn cursor_skips_read_only_rows() {
+    fn network_card_shows_status_and_metadata() {
         let mut s = open(Page::Network);
         s.reply(Reply::Net(net(Some("Home"))));
-        // Rows: status, ip, hostname (read-only), Wi-Fi toggle, networks.
-        assert_eq!(s.cursor(), 3);
-        s.handle(Button::Up);
-        assert_eq!(s.cursor(), 4, "wraps past the read-only rows");
+        let Body::Cards(p) = s.body() else { panic!("network is a card page") };
+        assert_eq!(p.cards.len(), 2);
+        assert_eq!(p.cards[0].name, "Home");
+        assert_eq!(p.cards[0].lines, ["10.0.0.2 · pc"]);
+        assert_eq!(p.cards[0].badge, Some((text::CONNECTED.to_string(), Tone::Good)));
+        assert!(p.subtitle.contains("Y"));
+    }
+
+    #[test]
+    fn network_y_toggles_wifi_and_a_opens_the_list() {
+        let mut s = open(Page::Network);
+        s.reply(Reply::Net(net(Some("Home"))));
+        assert_eq!(requests(&s.handle(Button::Y)), [&Request::NetSetWifi(false)]);
+        let fx = s.handle(Button::A);
+        assert_eq!(requests(&fx), [&Request::NetScan]);
+        assert_eq!(s.page(), Some(Page::WifiList));
+        s.handle(Button::B);
+        assert_eq!(s.page(), Some(Page::Network));
+        s.handle(Button::B);
+        assert!(s.is_closed());
+    }
+
+    #[test]
+    fn network_without_wifi_or_with_wifi_off_has_a_single_card() {
+        let mut s = open(Page::Network);
+        let mut n = net(None);
+        n.wifi_enabled = false;
+        s.reply(Reply::Net(n));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards.len(), 1);
+        assert_eq!(p.cards[0].name, text::NOT_CONNECTED);
+        assert!(s.handle(Button::A).is_empty(), "nothing to open while Wi-Fi is off");
+        let mut wired = NetState { wired: true, wifi_available: false, ..NetState::default() };
+        wired.hostname = "pc".into();
+        s.reply(Reply::Net(wired));
+        assert!(s.handle(Button::Y).is_empty(), "no Wi-Fi to toggle");
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards[0].icon, CardIcon::Ethernet);
+    }
+
+    #[test]
+    fn bluetooth_cards_and_shortcuts() {
+        let mut s = open(Page::Bluetooth);
+        s.reply(Reply::Bt(BtState { available: true, powered: true, devices: vec![dev("Pad", true, false), dev("Buds", true, true)] }));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards.len(), 2);
+        assert_eq!(p.cards[0].badge, Some(("Paired".to_string(), Tone::Neutral)));
+        assert_eq!(p.cards[1].badge, Some(("Connected".to_string(), Tone::Good)));
+        assert_eq!(p.cards[0].lines, ["Gamepad", "Battery 80%"]);
+        assert_eq!(requests(&s.handle(Button::A)), [&Request::BtConnect("AA:BB:CC:DD:EE:FF".into())]);
+        s.handle(Button::Right);
+        assert_eq!(requests(&s.handle(Button::A)), [&Request::BtDisconnect("AA:BB:CC:DD:EE:FF".into())]);
+        assert_eq!(requests(&s.handle(Button::X)), [&Request::BtScan]);
+        assert_eq!(requests(&s.handle(Button::Y)), [&Request::BtSetPower(false)]);
+        s.handle(Button::Select);
+        assert!(matches!(s.dialog, Some(Dialog::Confirm { on_yes: Request::BtRemove(_), .. })));
+    }
+
+    #[test]
+    fn unpaired_devices_are_new_and_cannot_be_removed() {
+        let mut s = open(Page::Bluetooth);
+        s.reply(Reply::Bt(BtState { available: true, powered: true, devices: vec![dev("Fresh", false, false)] }));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards[0].badge.as_ref().map(|b| b.1), Some(Tone::Info));
+        s.handle(Button::Select);
+        assert!(s.dialog.is_none());
+    }
+
+    #[test]
+    fn bluetooth_off_or_missing_shows_a_message_not_cards() {
+        let mut s = open(Page::Bluetooth);
+        s.reply(Reply::Bt(BtState::default()));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert!(p.cards.is_empty());
+        assert_eq!(p.empty.as_deref(), Some(text::NO_ADAPTER));
+        assert!(s.handle(Button::Y).is_empty(), "nothing to power without an adapter");
+        s.reply(Reply::Bt(BtState { available: true, powered: false, devices: vec![dev("Pad", true, false)] }));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert!(p.cards.is_empty());
+        assert_eq!(p.empty.as_deref(), Some(text::BT_OFF));
+        assert_eq!(requests(&s.handle(Button::Y)), [&Request::BtSetPower(true)]);
+        assert!(s.handle(Button::X).is_empty(), "no scan while off");
+    }
+
+    #[test]
+    fn bluetooth_scanning_shows_in_the_subtitle() {
+        let mut s = open(Page::Bluetooth);
+        s.reply(Reply::Bt(BtState { available: true, powered: true, devices: vec![] }));
+        s.handle(Button::X);
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.subtitle, text::SCANNING_BT);
+    }
+
+    #[test]
+    fn audio_has_output_and_input_cards_with_values() {
+        let mut s = open(Page::Audio);
+        s.reply(Reply::Audio(audio_state()));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards.len(), 2);
+        assert_eq!((p.cards[0].label.as_str(), p.cards[0].name.as_str(), p.cards[0].value.as_deref()), ("OUTPUT", "HDMI", Some("40%")));
+        assert_eq!((p.cards[1].label.as_str(), p.cards[1].value.as_deref()), ("INPUT", Some("20%")));
+    }
+
+    #[test]
+    fn audio_x_mutes_the_focused_channel_and_y_tests() {
+        let mut s = open(Page::Audio);
+        s.reply(Reply::Audio(audio_state()));
+        assert_eq!(requests(&s.handle(Button::X)), [&Request::AudioToggleMute { dir: Direction::Output, id: "2".into() }]);
+        s.handle(Button::Right);
+        assert_eq!(requests(&s.handle(Button::X)), [&Request::AudioToggleMute { dir: Direction::Input, id: "9".into() }]);
+        assert_eq!(requests(&s.handle(Button::Y)), [&Request::AudioTest]);
+    }
+
+    #[test]
+    fn audio_controls_follow_the_focused_card() {
+        let mut s = open(Page::Audio);
+        s.reply(Reply::Audio(audio_state()));
+        // Down enters the controls: Device, then Volume.
         s.handle(Button::Down);
-        assert_eq!(s.cursor(), 3);
+        let fx = s.handle(Button::Right);
+        assert_eq!(requests(&fx), [&Request::AudioSetDefault { dir: Direction::Output, id: "1".into() }]);
+        s.handle(Button::Down);
+        let fx = s.handle(Button::Right);
+        assert_eq!(requests(&fx), [&Request::AudioSetVolume { dir: Direction::Output, id: "2".into(), percent: 45 }]);
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.control, Some(1));
+        assert_eq!(p.cards[0].value.as_deref(), Some("45%"));
+        // Up twice returns to the cards; ←/→ then switch card, and the controls follow it.
+        s.handle(Button::Up);
+        s.handle(Button::Up);
+        s.handle(Button::Right);
+        s.handle(Button::Down);
+        let fx = s.handle(Button::Left);
+        assert!(fx.is_empty(), "the input has a single device to choose from");
+        s.handle(Button::Down);
+        let fx = s.handle(Button::Left);
+        assert_eq!(requests(&fx), [&Request::AudioSetVolume { dir: Direction::Input, id: "9".into(), percent: 15 }]);
+    }
+
+    #[test]
+    fn audio_volume_clamps() {
+        let mut s = open(Page::Audio);
+        s.reply(Reply::Audio(audio_state()));
+        s.handle(Button::Down);
+        s.handle(Button::Down);
+        for _ in 0..30 {
+            s.handle(Button::Right);
+        }
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards[0].value.as_deref(), Some("100%"));
+        for _ in 0..30 {
+            s.handle(Button::Left);
+        }
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards[0].value.as_deref(), Some("0%"));
+    }
+
+    #[test]
+    fn audio_muted_card_shows_muted() {
+        let mut s = open(Page::Audio);
+        let mut a = audio_state();
+        a.sinks[1].muted = true;
+        s.reply(Reply::Audio(a));
+        let Body::Cards(p) = s.body() else { panic!() };
+        assert_eq!(p.cards[0].value.as_deref(), Some(text::MUTED));
+        assert!(p.cards[0].dim);
+    }
+
+    #[test]
+    fn card_pointer_focuses_and_activates() {
+        let mut s = open(Page::Bluetooth);
+        s.reply(Reply::Bt(BtState { available: true, powered: true, devices: vec![dev("Pad", true, false), dev("Buds", true, true)] }));
+        let fx = s.card_pointer(1);
+        assert_eq!(requests(&fx), [&Request::BtDisconnect("AA:BB:CC:DD:EE:FF".into())]);
+        assert!(s.card_pointer(9).is_empty());
+        let mut a = open(Page::Audio);
+        a.reply(Reply::Audio(audio_state()));
+        a.card_pointer(1);
+        let Body::Cards(p) = a.body() else { panic!() };
+        assert_eq!((p.cursor, p.control), (1, Some(0)), "a click on an audio card enters its controls");
     }
 
     #[test]

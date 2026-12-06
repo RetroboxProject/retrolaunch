@@ -46,11 +46,12 @@ opens the "hold a button to configure" popup (never triggered by the keyboard), 
 the input-by-input mapper (hold an input to skip it). Dock → Controllers lets you remap
 any gamepad or the keyboard.
 
-Dock → Controllers → Players shows one card per gamepad in player order (the order passed to
-`retrobox-launch` as `-p1…`, `-p2…`). Press A to pick a card up, move it with the d-pad to swap
-players, X to remap that pad. Pressing a pad's HOTKEY (or SELECT if it has none) highlights its
-card. The order is saved in `config.toml` (`player_order`, keyed by GUID so identical pads keep
-their relative order). Motion sensors (IMU) are ignored.
+Dock → Controllers opens one card per gamepad in player order (the order passed to
+`retrobox-launch` as `-p1…`, `-p2…`). A remaps the pad under the cursor, Y picks a card up and the
+d-pad moves it (swapping players), X configures the keyboard (also a button under the cards).
+Cards can also be dragged with the mouse or a finger. Pressing a pad's HOTKEY (or SELECT if it has
+none) highlights its card. The order is saved in `config.toml` (`player_order`, keyed by GUID so
+identical pads keep their relative order). Motion sensors (IMU) are ignored.
 
 ## System settings (network, Bluetooth, audio, display)
 
@@ -65,8 +66,12 @@ Retrobox use, behind traits in `core::services` so Android/Switch can plug in th
 | Audio | PipeWire (`wpctl`), else PulseAudio (`pactl`) | output/input device, volume, mute, test tone |
 | Display | `wlr-randr` (wlroots), else `xrandr` | screen and resolution; the new mode is on trial for 15 s and reverts unless confirmed |
 
-Wi-Fi passwords are typed on an on-screen keyboard (gamepad) or the physical keyboard. In lists:
-A activates, ←/→ changes a value, X forgets/removes, Select refreshes/scans.
+Audio, Bluetooth and Network use the same focusable cards as the Players screen (shared
+`core::cards` navigation and `ui/card.rs` drawing). Shortcuts: Audio X mute · Y test sound
+(↓ for device and volume); Bluetooth A connect/disconnect · X scan · Y on/off · Select forget;
+Network A Wi-Fi list · Y Wi-Fi on/off. The Wi-Fi list and Display stay as lists (A activates,
+←/→ changes a value, X forgets, Select refreshes). Wi-Fi passwords are typed on an on-screen
+keyboard (gamepad) or the physical keyboard.
 The service calls run one at a time on a worker thread; the UI never blocks.
 
 ## Development
