@@ -57,6 +57,10 @@ struct State {
     pad_entries: Vec<PadEntry>,
     /// Mapping requested from the menu: `Some(instance)` for a joystick, `None` for the keyboard.
     want_config: Option<Option<u32>>,
+    /// Player swaps requested by the Players screen, applied on the main loop.
+    swaps: Vec<(usize, usize)>,
+    /// Pad whose HOTKEY was pressed on the Players screen, and when.
+    identify: Option<(u32, Instant)>,
 }
 
 /// Writes `es_input.cfg` atomically, keeping a one-time backup of the original.
@@ -131,7 +135,7 @@ impl State {
             }
             Some(Overlay::Mapper(m)) => {
                 m.tick(dt);
-                if m.is_finished() {
+                if m.is_confirmed() {
                     let Some(Overlay::Mapper(m)) = self.overlay.take() else { return };
                     pads.capture = false;
                     pads.set_config(m.into_config());
@@ -257,6 +261,7 @@ impl State {
                 Effect::Rescan => self.rescan(),
                 Effect::ConfigurePad(i) => self.want_config = Some(Some(i)),
                 Effect::ConfigureKeyboard => self.want_config = Some(None),
+                Effect::SwapPlayers { a, b } => self.swaps.push((a, b)),
                 Effect::SaveConfig => {
                     self.theme_dirty = true;
                     let _ = self.config.save(&self.config_path);
@@ -349,6 +354,7 @@ pub fn run() -> Result<(), String> {
         Err(_) => InputConfigs::default(),
     };
     let mut pads = Pads::new(sdl.game_controller()?, sdl.joystick()?, input_cfgs);
+    pads.set_player_order(config.player_order.clone());
     let mut events = sdl.event_pump()?;
 
     let mut st = State {
@@ -377,6 +383,8 @@ pub fn run() -> Result<(), String> {
         input_cfg_path,
         pad_entries: Vec::new(),
         want_config: None,
+        swaps: Vec::new(),
+        identify: None,
     };
     if let Some(e) = err {
         st.toast(e);
@@ -447,7 +455,16 @@ pub fn run() -> Result<(), String> {
                 }
             }
             match i {
-                Input::Raw(_) => {}
+                Input::Raw(ev) => {
+                    if st.model.players.is_some() {
+                        if let Some(inst) = pads.is_hotkey(&ev) {
+                            st.identify = Some((inst, Instant::now()));
+                            if let Some(idx) = st.pad_entries.iter().position(|p| p.instance == inst) {
+                                st.model.focus_player(idx);
+                            }
+                        }
+                    }
+                }
                 Input::Unconfigured(inst) => {
                     if st.focused && st.overlay.is_none() {
                         if let Some((name, guid)) = pads.info(inst) {
@@ -485,6 +502,13 @@ pub fn run() -> Result<(), String> {
                 }
                 _ => {}
             }
+        }
+        for (a, b) in std::mem::take(&mut st.swaps) {
+            st.config.player_order = pads.swap_players(a, b);
+            let _ = st.config.save(&st.config_path);
+        }
+        if st.identify.is_some_and(|(_, t)| t.elapsed().as_secs_f32() > crate::ui::players::IDENTIFY_SECS) {
+            st.identify = None;
         }
         if let Some(t) = st.want_config.take() {
             st.open_mapper(&mut pads, t);
@@ -531,6 +555,7 @@ pub fn run() -> Result<(), String> {
             pad: pads.name.as_deref(),
             pads: &st.pad_entries,
             overlay: st.overlay.as_ref(),
+            identify: st.identify.map(|(i, _)| i),
         };
         ui.draw(&mut gfx, &mut st.model, &view, dt);
         let target = if st.focused { 0.0 } else { 1.0 };

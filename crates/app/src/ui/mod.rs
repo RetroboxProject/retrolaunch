@@ -5,6 +5,7 @@ mod chrome;
 mod games;
 mod menu;
 pub mod overlay;
+pub mod players;
 mod systems;
 
 use crate::geom::{pt, Rect};
@@ -23,6 +24,8 @@ pub struct View<'a> {
     pub themes: &'a [ThemeEntry],
     pub pads: &'a [retrolaunch_core::nav::PadEntry],
     pub overlay: Option<&'a overlay::Overlay>,
+    /// Instance id of the pad whose HOTKEY was just pressed.
+    pub identify: Option<u32>,
     pub loading: bool,
     pub error: Option<&'a str>,
     pub toast: Option<&'a str>,
@@ -40,6 +43,8 @@ pub struct Ui {
     tile_scroll: f32,
     sys_page: f32,
     last_games_system: Option<usize>,
+    /// Seconds since start, for animations.
+    pub(crate) time: f32,
 }
 
 pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
@@ -52,7 +57,7 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None }
+        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0 }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -66,6 +71,7 @@ impl Ui {
         self.k = (h as f32 / 720.0).clamp(0.6, 3.0);
         let k = self.k;
         self.hits.clear();
+        self.time += dt;
         g.draw_background();
 
         let screen = Rect::new(0.0, 0.0, w as f32, h as f32);
@@ -93,6 +99,9 @@ impl Ui {
         self.bottom_bar(g, bottom, model, v);
         if !model.menus.is_empty() {
             self.menu(g, screen, model, v);
+        }
+        if model.players.is_some() {
+            self.players(g, screen, model, v);
         }
         if let Some(o) = v.overlay {
             self.overlay(g, screen, o);

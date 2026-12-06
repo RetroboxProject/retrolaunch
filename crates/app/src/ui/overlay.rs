@@ -72,7 +72,7 @@ impl Ui {
                         self.progress_bar(g, Rect::from_center(pt(cx, foot + 74.0 * k), panel.w * 0.4, 8.0 * k), m.hold_progress());
                     }
                     None => {
-                        g.text_anchored("DONE", FontId::Bold, 22.0 * k, c.text, pt(cx, foot + 30.0 * k), 0.5, 0.5);
+                        g.text_anchored("PRESS THE SOUTH BUTTON TO CONFIRM", FontId::Bold, 22.0 * k, c.text, pt(cx, foot + 30.0 * k), 0.5, 0.5);
                     }
                 }
                 if let Some(msg) = &m.message {

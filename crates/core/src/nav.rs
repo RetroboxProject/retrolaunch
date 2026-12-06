@@ -76,6 +76,7 @@ pub enum MenuAction {
     ToggleRetrobox,
     ConfigurePad(u32),
     ConfigureKeyboard,
+    OpenPlayers,
     /// Cycle the emulator/core override (per game or per whole system).
     CycleEmulator { per_game: bool },
     Power(PowerAction),
@@ -125,6 +126,8 @@ pub enum Hit {
     Game(usize),
     Dock(usize),
     MenuItem(usize),
+    /// Card of a player slot on the Players screen.
+    Player(usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -135,6 +138,8 @@ pub enum Effect {
     /// Open the mapping screen of a joystick (SDL instance id).
     ConfigurePad(u32),
     ConfigureKeyboard,
+    /// Swap the player slots `a` and `b` (indices in player order).
+    SwapPlayers { a: usize, b: usize },
     SaveConfig,
     SaveFavorites,
     Toast(String),
@@ -186,7 +191,19 @@ pub struct Ctx<'a> {
     pub seed: u64,
 }
 
+/// Players screen: gamepad cards in player order, laid out in a grid.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct PlayersView {
+    pub cursor: usize,
+    /// The card under the cursor is picked up: ←/→/↑/↓ move it.
+    pub grabbed: bool,
+}
+
+/// Cards per row on the Players screen.
+pub const PLAYER_COLS: usize = 4;
+
 pub struct Model {
+    pub players: Option<PlayersView>,
     pub tab: Tab,
     pub focus: Focus,
     pub tiles: Vec<TileKind>,
@@ -212,6 +229,7 @@ impl Default for Model {
             system_cursor: 0,
             games: None,
             menus: vec![],
+            players: None,
             grid_cols: 1,
             systems_cols: 0,
         }
@@ -243,7 +261,9 @@ impl Model {
 
     pub fn handle(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if !self.menus.is_empty() {
+        if self.players.is_some() {
+            self.handle_players(b, ctx, &mut fx);
+        } else if !self.menus.is_empty() {
             self.handle_menu(b, ctx, &mut fx);
         } else if b == Button::Start {
             self.menus.push(MenuState { kind: MenuKind::Main, cursor: 0 });
@@ -297,8 +317,58 @@ impl Model {
                 }
                 true
             }
+            Hit::Player(i) => {
+                if let Some(v) = self.players.as_mut() {
+                    v.cursor = i;
+                }
+                true
+            }
         };
         if activate { self.handle(Button::A, ctx) } else { vec![] }
+    }
+
+    // ------------------------------------------------------------- players
+
+    fn handle_players(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let n = ctx.pads.len();
+        let Some(v) = self.players.as_mut() else { return };
+        v.cursor = v.cursor.min(n.saturating_sub(1));
+        let c = v.cursor;
+        let target = match b {
+            Button::Left if c % PLAYER_COLS > 0 => Some(c - 1),
+            Button::Right if c + 1 < n && (c + 1) % PLAYER_COLS != 0 => Some(c + 1),
+            Button::Up if c >= PLAYER_COLS => Some(c - PLAYER_COLS),
+            Button::Down if c + PLAYER_COLS < n => Some(c + PLAYER_COLS),
+            _ => None,
+        };
+        if let Some(t) = target {
+            if v.grabbed {
+                fx.push(Effect::SwapPlayers { a: c, b: t });
+            }
+            v.cursor = t;
+            return;
+        }
+        match b {
+            Button::A if n > 0 => v.grabbed ^= true,
+            Button::X => {
+                if let Some(p) = ctx.pads.get(c) {
+                    fx.push(Effect::ConfigurePad(p.instance));
+                    self.players = None;
+                }
+            }
+            Button::B if v.grabbed => v.grabbed = false,
+            Button::B | Button::Start => self.players = None,
+            _ => {}
+        }
+    }
+
+    /// Moves the Players cursor onto card `i` (used to identify a pad).
+    pub fn focus_player(&mut self, i: usize) {
+        if let Some(v) = self.players.as_mut() {
+            if !v.grabbed {
+                v.cursor = i;
+            }
+        }
     }
 
     // ---------------------------------------------------------- dashboard
@@ -537,7 +607,11 @@ impl Model {
                 v
             }
             MenuKind::Controllers => {
-                let mut v: Vec<MenuItem> = env
+                let mut v: Vec<MenuItem> = Vec::new();
+                if !env.pads.is_empty() {
+                    v.push(MenuItem::new("Players", OpenPlayers));
+                }
+                v.extend(env
                     .pads
                     .iter()
                     .map(|p| {
@@ -547,8 +621,7 @@ impl Model {
                             PadStatus::Unconfigured => "Not configured",
                         };
                         MenuItem::with(p.name.clone(), st, ConfigurePad(p.instance))
-                    })
-                    .collect();
+                    }));
                 if v.is_empty() {
                     v.push(MenuItem::new("(no controllers connected)", Nothing));
                 }
@@ -666,6 +739,10 @@ impl Model {
             MenuAction::ConfigurePad(i) => {
                 self.menus.clear();
                 fx.push(Effect::ConfigurePad(i));
+            }
+            MenuAction::OpenPlayers => {
+                self.menus.clear();
+                self.players = Some(PlayersView::default());
             }
             MenuAction::ConfigureKeyboard => {
                 self.menus.clear();
@@ -871,5 +948,59 @@ mod tests {
         assert!(f.model.games.is_none());
         f.model.pointer(Hit::System(1), &mut ctx);
         assert!(f.model.games.is_some());
+    }
+}
+
+#[cfg(test)]
+mod players_tests {
+    use super::*;
+
+    fn pads(n: u32) -> Vec<PadEntry> {
+        (0..n).map(|i| PadEntry { instance: i, name: format!("Pad {i}"), status: PadStatus::Configured }).collect()
+    }
+
+    fn run(model: &mut Model, n: u32, buttons: &[Button]) -> Vec<Effect> {
+        let (mut systems, mut config, p) = (Vec::new(), Config::default(), pads(n));
+        let mut all = Vec::new();
+        for b in buttons {
+            let mut ctx = Ctx { systems: &mut systems, config: &mut config, power: &[], retrobox_available: false, themes: &[], pads: &p, seed: 0 };
+            all.extend(model.handle(*b, &mut ctx));
+        }
+        all
+    }
+
+    fn open() -> Model {
+        Model { players: Some(PlayersView::default()), ..Model::default() }
+    }
+
+    #[test]
+    fn cursor_moves_in_a_grid_without_wrapping() {
+        let mut m = open();
+        run(&mut m, 6, &[Button::Right, Button::Right, Button::Right, Button::Right]);
+        assert_eq!(m.players.unwrap().cursor, 3); // end of the first row
+        run(&mut m, 6, &[Button::Down]);
+        assert_eq!(m.players.unwrap().cursor, 3); // no card below slot 3
+        run(&mut m, 6, &[Button::Left, Button::Left, Button::Left, Button::Down]);
+        assert_eq!(m.players.unwrap().cursor, 4);
+    }
+
+    #[test]
+    fn grabbed_card_swaps_with_neighbours() {
+        let mut m = open();
+        let fx = run(&mut m, 3, &[Button::A, Button::Right, Button::Right]);
+        assert_eq!(fx, [Effect::SwapPlayers { a: 0, b: 1 }, Effect::SwapPlayers { a: 1, b: 2 }]);
+        assert_eq!(m.players.unwrap().cursor, 2);
+        run(&mut m, 3, &[Button::B]);
+        assert!(!m.players.unwrap().grabbed, "B drops before closing");
+        run(&mut m, 3, &[Button::B]);
+        assert!(m.players.is_none());
+    }
+
+    #[test]
+    fn x_opens_the_mapper_of_the_selected_pad() {
+        let mut m = open();
+        let fx = run(&mut m, 3, &[Button::Right, Button::X]);
+        assert_eq!(fx, [Effect::ConfigurePad(1)]);
+        assert!(m.players.is_none());
     }
 }

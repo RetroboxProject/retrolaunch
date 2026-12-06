@@ -107,30 +107,30 @@ impl Binding {
     }
 }
 
-/// Inputs configurable in EmulationStation, in its on-screen order:
-/// `(name, label)`.
+/// Inputs configurable in EmulationStation, in its on-screen mapping order
+/// (taken from the Retrobox EmulationStation binary): `(name, label)`.
 pub const INPUTS: &[(&str, &str)] = &[
+    ("b", "SOUTH"),
+    ("a", "EAST"),
+    ("x", "NORTH"),
+    ("y", "WEST"),
+    ("start", "START"),
+    ("select", "SELECT"),
     ("up", "D-PAD UP"),
     ("down", "D-PAD DOWN"),
     ("left", "D-PAD LEFT"),
     ("right", "D-PAD RIGHT"),
-    ("start", "START"),
-    ("select", "SELECT"),
-    ("a", "A"),
-    ("b", "B"),
-    ("x", "X"),
-    ("y", "Y"),
     ("pageup", "LEFT SHOULDER"),
     ("pagedown", "RIGHT SHOULDER"),
-    ("l2", "LEFT TRIGGER"),
-    ("r2", "RIGHT TRIGGER"),
-    ("l3", "LEFT STICK PRESS"),
-    ("r3", "RIGHT STICK PRESS"),
     ("joystick1up", "LEFT ANALOG UP"),
     ("joystick1left", "LEFT ANALOG LEFT"),
     ("joystick2up", "RIGHT ANALOG UP"),
     ("joystick2left", "RIGHT ANALOG LEFT"),
-    ("hotkey", "HOTKEY ENABLE"),
+    ("l2", "LEFT TRIGGER"),
+    ("r2", "RIGHT TRIGGER"),
+    ("l3", "LEFT STICK PRESS"),
+    ("r3", "RIGHT STICK PRESS"),
+    ("hotkey", "HOTKEY"),
 ];
 
 /// Inputs offered when configuring the keyboard (no analogs, no stick presses).

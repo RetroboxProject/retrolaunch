@@ -16,6 +16,7 @@ pub mod launch;
 pub mod mapper;
 pub mod nav;
 pub mod platform;
+pub mod players;
 pub mod retrobox;
 pub mod scanner;
 pub mod systems;

@@ -234,7 +234,7 @@ pub fn guid_vendor_product(guid: &str) -> Option<(u16, u16)> {
     (v != 0 || p != 0).then_some((v, p))
 }
 
-fn is_sensor(name: &str) -> bool {
+pub fn is_sensor(name: &str) -> bool {
     ["IMU", "Motion", "Touchpad", "Accelerometer"].iter().any(|k| name.contains(k))
 }
 

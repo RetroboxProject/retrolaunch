@@ -51,6 +51,8 @@ pub struct Config {
     pub emulator_overrides: BTreeMap<String, String>,
     /// Generic launch command (`%ROM%`, `%SYSTEM%`, `%BASENAME%`) used when Retrobox is not active.
     pub launch_command: Option<String>,
+    /// Player order of the gamepads (stable keys, see `players`).
+    pub player_order: Vec<String>,
 }
 
 impl Default for Config {
@@ -64,6 +66,7 @@ impl Default for Config {
             wallpaper: None,
             emulator_overrides: BTreeMap::new(),
             launch_command: None,
+            player_order: Vec::new(),
         }
     }
 }

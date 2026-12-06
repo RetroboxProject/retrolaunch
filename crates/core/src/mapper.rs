@@ -73,6 +73,8 @@ pub struct Mapper {
     held: Option<(Binding, f32)>,
     /// A skip happened while holding: ignore everything until release.
     waiting_release: Option<Binding>,
+    /// The user confirmed the finished mapping (ES: press the SOUTH button).
+    confirmed: bool,
 }
 
 impl Mapper {
@@ -92,6 +94,7 @@ impl Mapper {
             message: None,
             held: None,
             waiting_release: None,
+            confirmed: false,
         }
     }
 
@@ -131,8 +134,21 @@ impl Mapper {
         }
     }
 
+    /// Has the user confirmed after the last input?
+    pub fn is_confirmed(&self) -> bool {
+        self.confirmed
+    }
+
     pub fn feed(&mut self, ev: &RawEvent) {
-        if ev.device != self.device || self.is_finished() {
+        if ev.device != self.device {
+            return;
+        }
+        if self.is_finished() {
+            // Confirmation: press the SOUTH input (any input if it was skipped).
+            let south = self.bindings.get("b");
+            if let Some(b) = Binding::capture(ev) {
+                self.confirmed = south.is_none_or(|s| *s == b);
+            }
             return;
         }
         if let Some(b) = self.waiting_release {
@@ -229,9 +245,9 @@ mod tests {
         let mut m = Mapper::new(D, DeviceKind::Joystick, "Pad", "g");
         press(&mut m, 5);
         press(&mut m, 6);
-        assert_eq!(m.bindings["up"].id, 5);
-        assert_eq!(m.bindings["down"].id, 6);
-        assert_eq!(m.prompt().unwrap().0, "left");
+        assert_eq!(m.bindings["b"].id, 5);
+        assert_eq!(m.bindings["a"].id, 6);
+        assert_eq!(m.prompt().unwrap().0, "x");
     }
 
     #[test]
@@ -240,7 +256,7 @@ mod tests {
         press(&mut m, 5);
         press(&mut m, 5);
         assert_eq!(m.cursor, 1);
-        assert_eq!(m.message.as_deref(), Some("ALREADY USED FOR D-PAD UP"));
+        assert_eq!(m.message.as_deref(), Some("ALREADY USED FOR SOUTH"));
     }
 
     #[test]
@@ -249,11 +265,11 @@ mod tests {
         m.feed(&btn(2, 1));
         m.tick(1.2);
         assert_eq!(m.cursor, 1);
-        assert!(!m.bindings.contains_key("up"));
+        assert!(!m.bindings.contains_key("b"));
         m.feed(&btn(2, 0)); // release: still no assignment
         assert_eq!(m.cursor, 1);
         press(&mut m, 7);
-        assert_eq!(m.bindings["down"].id, 7);
+        assert_eq!(m.bindings["a"].id, 7);
     }
 
     #[test]
@@ -266,6 +282,11 @@ mod tests {
             press(&mut m, i as i64 + 10);
         }
         assert!(m.is_finished());
+        assert!(!m.is_confirmed());
+        m.feed(&btn(99, 1));
+        assert!(!m.is_confirmed(), "only the SOUTH input confirms");
+        m.feed(&btn(10, 1));
+        assert!(m.is_confirmed());
         assert_eq!(m.into_config().bindings.len(), n);
     }
 

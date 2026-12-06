@@ -5,7 +5,8 @@
 use crate::geom::{pt, Pt};
 use retrolaunch_core::input::Button;
 use retrolaunch_core::inputcfg::{self, BindKind, DeviceId, InputConfig, InputConfigs, RawEvent, Translator};
-use retrolaunch_core::launch::PadInfo;
+use retrolaunch_core::launch::{is_sensor, PadInfo};
+use retrolaunch_core::players::{self, Connected};
 use sdl2::event::Event;
 use sdl2::keyboard::Keycode;
 use sdl2::mouse::MouseButton;
@@ -67,6 +68,8 @@ pub struct Pads {
     keymap: HashMap<i64, Button>,
     held: HashMap<Button, Instant>,
     dismissed: HashSet<u32>,
+    /// Saved player order (stable pad keys).
+    saved_order: Vec<String>,
     /// While `true` (a mapping screen is open) devices only emit raw events.
     pub capture: bool,
     pub name: Option<String>,
@@ -116,6 +119,7 @@ impl Pads {
             keymap,
             held: HashMap::new(),
             dismissed: HashSet::new(),
+            saved_order: Vec::new(),
             capture: false,
             name: None,
         };
@@ -143,6 +147,10 @@ impl Pads {
         let Ok(raw_guid) = self.joy.device_guid(index) else { return };
         let guid = raw_guid.string();
         let name = joy.name();
+        // Motion sensors (e.g. the IMU of a Switch pad) and button-less nodes are not gamepads.
+        if is_sensor(&name) || (joy.num_buttons() == 0 && joy.num_hats() == 0) {
+            return;
+        }
         let (cfg, source) = self.resolve(&name, &guid, raw_guid);
         let info = PadInfo {
             index,
@@ -155,6 +163,43 @@ impl Pads {
         };
         self.name = Some(name);
         self.pads.push((joy.instance_id(), Pad { _joy: joy, info, cfg, source }));
+        self.resort();
+    }
+
+    fn connected_sorted(&self) -> Vec<Connected> {
+        let mut c: Vec<Connected> = self.pads.iter().map(|(i, p)| Connected { instance: *i, guid: p.info.guid.clone() }).collect();
+        c.sort_by_key(|c| c.instance);
+        c
+    }
+
+    /// Puts the pads in player order.
+    fn resort(&mut self) {
+        let ord = players::order(&self.connected_sorted(), &self.saved_order);
+        self.pads.sort_by_key(|(i, _)| ord.iter().position(|o| o == i));
+    }
+
+    pub fn set_player_order(&mut self, saved: Vec<String>) {
+        self.saved_order = saved;
+        self.resort();
+    }
+
+    /// Swaps two players; returns the new order to persist.
+    pub fn swap_players(&mut self, a: usize, b: usize) -> Vec<String> {
+        if a < self.pads.len() && b < self.pads.len() {
+            self.pads.swap(a, b);
+        }
+        let current: Vec<u32> = self.pads.iter().map(|(i, _)| *i).collect();
+        self.saved_order = players::saved_after(&self.connected_sorted(), &current, &self.saved_order);
+        self.saved_order.clone()
+    }
+
+    /// Is `ev` a press of this pad's HOTKEY (SELECT when it has none)?
+    pub fn is_hotkey(&self, ev: &RawEvent) -> Option<u32> {
+        let DeviceId::Joystick(inst) = ev.device else { return None };
+        let (_, pad) = self.pads.iter().find(|(i, _)| *i == inst)?;
+        let cfg = pad.cfg.as_ref()?;
+        let b = cfg.bindings.get("hotkey").or_else(|| cfg.bindings.get("select"))?;
+        (b.kind == ev.kind && b.id == ev.id && b.active(ev.value)).then_some(inst)
     }
 
     /// Launch info of each connected joystick (player 1 first).
@@ -275,6 +320,7 @@ impl Pads {
             Event::JoyDeviceAdded { which, .. } => self.add(*which),
             Event::JoyDeviceRemoved { which, .. } => {
                 self.pads.retain(|(i, _)| i != which);
+                self.resort();
                 self.translator.reset(DeviceId::Joystick(*which));
                 self.held.clear();
                 self.name = self.pads.last().map(|(_, p)| p.info.name.clone());
