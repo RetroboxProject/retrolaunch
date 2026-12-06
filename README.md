@@ -170,16 +170,18 @@ data directory when the integration is off).
 
 ## Game lists, collections and groups
 
-* **Automatic refresh:** the library folders are polled every few seconds; when
-  ROMs or a `gamelist.xml` are added, removed or changed the lists are rescanned
-  in the background and you stay on the same system and game. Nothing is
-  refreshed while a menu is open or a game is running; *Refresh game lists* in
-  the options menu does it on demand.
+* **Refreshing:** the library is scanned once at startup and never in the
+  background. After adding or removing ROMs or editing a `gamelist.xml`, use
+  *Main menu → Collections and game lists → Refresh game lists*.
+* **Systems displayed:** that same screen hides systems (`[collections] hidden` in `systems.ini`); *Options* (Select) in a game list also has *Select random game* and *Jump to next letter*.
+* **`gamelist.xml` writes:** favorites, play counts and last-played times are
+  written to the system's `gamelist.xml` the way EmulationStation does
+  (`<favorite>`, `<playcount>`, `<lastplayed>`), editing only the touched `<game>`
+  in place (other games, folders, attributes and unknown tags stay byte for byte;
+  a game that is not listed yet is appended; the file is replaced atomically).
 * **Automatic collections**, as in EmulationStation: `all`, `recent`
   (last played, the latest 25), `favorites`, `2players`, `4players`, `neverplayed` and `arcade`. Show or
-  hide them from *Main menu → Collections* (or `[collections] auto`). Last-played
-  times are kept in `plays.ini` in the data directory; `gamelist.xml` is never
-  rewritten.
+  hide them from *Main menu → Collections and game lists* (or `[collections] auto`).
 * **Custom collections:** `custom-<name>.cfg` files with one ROM path per line, the
   format EmulationStation uses (`%ROMPATH%/…` and `~/…` also work). With Retrobox
   they live in EmulationStation's own `collections` folder, so both frontends share

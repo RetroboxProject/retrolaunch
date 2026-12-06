@@ -277,7 +277,7 @@ pub fn is_derived(system: &System) -> bool {
 
 /// Everything shown from a scan: real systems merged into their groups, then the enabled collections.
 pub fn compose(mut real: Vec<System>, o: &Options) -> Vec<System> {
-    real.retain(|s| !s.games.is_empty() && !o.ignored.contains(&s.id));
+    real.retain(|s| !s.games.is_empty() && !o.ignored.contains(&s.id) && !o.settings.hidden.contains(&s.id));
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, s) in real.iter().enumerate() {
         if let Some(g) = o.settings.group_of(&s.id, s.def.as_ref().and_then(|d| d.group.as_deref()), o.retrobox) {
@@ -442,6 +442,14 @@ mod tests {
         assert_eq!(out[0].games.len(), 2);
         assert_eq!(list_name(&out[0]), Some("Best"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_systems_are_left_out() {
+        let mut s = SystemSettings::default();
+        s.hidden.insert("psx".into());
+        let out = compose(vec![real("nes", &["/roms/nes/a.nes"]), real("psx", &["/roms/psx/b.cue"])], &opts(&s, &Lists::default(), &[]));
+        assert!(out.iter().all(|x| x.id != "psx") && out.iter().any(|x| x.id == "nes"));
     }
 
     #[test]

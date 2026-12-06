@@ -17,6 +17,7 @@
 //! [collections]               ; same values as EmulationStation's settings
 //! auto = favorites, recent
 //! custom = my list
+//! hidden = psx, dreamcast      ; systems not shown
 //! ```
 //!
 //! Drop-ins are read after the main file and win key by key. Saving writes only
@@ -44,6 +45,8 @@ pub struct SystemSettings {
     pub auto_collections: Option<Vec<String>>,
     /// Enabled custom collections (`None`: nothing configured here).
     pub custom_collections: Option<Vec<String>>,
+    /// Systems the user chose not to show (`[collections] hidden`).
+    pub hidden: BTreeSet<String>,
 }
 
 const GROUP_PREFIX: &str = "group.";
@@ -60,6 +63,7 @@ impl SystemSettings {
             if section == "collections" {
                 s.auto_collections = map.list(section, "auto");
                 s.custom_collections = map.list(section, "custom");
+                s.hidden = map.list(section, "hidden").unwrap_or_default().into_iter().collect();
             } else if let Some(group) = section.strip_prefix(GROUP_PREFIX) {
                 if let Some(name) = map.get(section, "fullname") {
                     s.group_names.insert(group.to_string(), name.to_string());
@@ -115,6 +119,10 @@ impl SystemSettings {
             if new != old {
                 file.apply("collections", key, new.as_ref().map(|l| l.join(", ")).as_deref());
             }
+        }
+        if self.hidden != loaded.hidden {
+            let list = self.hidden.iter().cloned().collect::<Vec<_>>().join(", ");
+            file.apply("collections", "hidden", (!list.is_empty()).then_some(list.as_str()));
         }
         if file == before {
             return Ok(());

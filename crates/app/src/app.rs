@@ -8,11 +8,9 @@ use retrolaunch_core::inputcfg::{DeviceId, DeviceKind, InputConfigs};
 use retrolaunch_core::mapper::{Detect, Mapper};
 use retrolaunch_core::nav::{PadEntry, PadStatus};
 use retrolaunch_core::collections;
-use retrolaunch_core::favorites;
-use retrolaunch_core::plays::{self, Plays};
+use retrolaunch_core::{gamelist_edit, plays};
 use retrolaunch_core::nav::{Ctx, Effect, Model, ThemeEntry};
 use retrolaunch_core::platform::Platform;
-use retrolaunch_core::scanner;
 use retrolaunch_core::launch::{self, PadInfo};
 use retrolaunch_core::retrobox::{self, Install};
 use retrolaunch_core::systems::SystemCatalog;
@@ -35,7 +33,6 @@ use std::time::{Duration, Instant};
 /// How long a button is held to count as a long press (EmulationStation's `HOLD_TIME`).
 const HOLD: Duration = Duration::from_millis(500);
 
-const LIBRARY_POLL: Duration = Duration::from_secs(8);
 
 /// How often the top bar re-reads the battery and the network.
 const STATUS_EVERY: Duration = Duration::from_secs(10);
@@ -53,25 +50,20 @@ struct State {
     config_loaded: Config,
     config_path: std::path::PathBuf,
     systems_path: std::path::PathBuf,
-    favorites_path: std::path::PathBuf,
     /// Custom lists (`custom-<name>.cfg`) and where they live.
     lists: collections::Lists,
     collections_dir: std::path::PathBuf,
-    plays_path: std::path::PathBuf,
     retrobox_on: bool,
     themes: Themes,
     theme_list: Vec<ThemeEntry>,
     systems: Vec<System>,
     scan_error: Option<String>,
-    scan_rx: Option<Receiver<(u64, std::io::Result<Vec<System>>)>>,
+    scan_rx: Option<Receiver<std::io::Result<Vec<System>>>>,
     /// Where the user was when a refresh started, to put them back.
     scan_place: Option<retrolaunch_core::nav::Place>,
     /// A refresh the user did not ask for (files changed on disk): no loading screen.
     scan_quiet: bool,
     /// Fingerprint of the library at the last scan and the poll in flight.
-    library_stamp: u64,
-    stamp_rx: Option<Receiver<u64>>,
-    stamp_at: Instant,
     model: Model,
     toast: Option<(String, Instant)>,
     theme_dirty: bool,
@@ -269,9 +261,7 @@ impl State {
         match spec {
             Some(spec) => {
                 let path = g.path.clone();
-                if let Err(e) = Plays::record(&self.plays_path, &path, &plays::now()) {
-                    eprintln!("could not record the play: {e}");
-                }
+                self.record_play(&path);
                 let log = self.runtime_dir.join("launch.log");
                 self.running = Some(crate::launcher::spawn(name, spec, log));
             }
@@ -308,7 +298,6 @@ impl State {
     /// keeping the user where they are.
     fn refresh_collections(&mut self) {
         let place = self.model.place(&self.systems);
-        Plays::load(&self.plays_path).apply(&mut self.systems);
         let opts = collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored };
         collections::derive(&mut self.systems, &opts);
         self.model.restore(place, &self.systems);
@@ -330,45 +319,27 @@ impl State {
         self.scan_quiet = quiet;
         // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
         std::thread::spawn(move || {
-            // Stamp first: a change during the scan then triggers one more refresh.
-            let stamp = scanner::fingerprint(&dir);
-            let _ = tx.send((stamp, scan_roms(&dir, &catalog)));
+                let _ = tx.send(scan_roms(&dir, &catalog));
         });
         self.scan_rx = Some(rx);
     }
 
-    /// Notices ROMs or gamelists added or removed on disk and refreshes the lists,
-    /// the way EmulationStation updates its gamelists, but never while the user is in a menu.
-    fn watch_library(&mut self) {
-        if let Some(rx) = &self.stamp_rx {
-            if let Ok(stamp) = rx.try_recv() {
-                self.stamp_rx = None;
-                if stamp != self.library_stamp && self.scan_rx.is_none() && self.running.is_none() && self.model.is_idle() {
-                    self.start_scan(true);
-                }
-            }
-        } else if self.scan_rx.is_none() && self.stamp_at.elapsed() >= LIBRARY_POLL {
-            self.stamp_at = Instant::now();
-            let (tx, rx) = channel();
-            let dir = self.config.roms_dir.clone();
-            std::thread::spawn(move || {
-                let _ = tx.send(scanner::fingerprint(&dir));
-            });
-            self.stamp_rx = Some(rx);
+    /// Counts a play in memory and in the game's `gamelist.xml`.
+    fn record_play(&mut self, rom: &std::path::Path) {
+        let stamp = plays::now();
+        let Some(count) = plays::bump(&mut self.systems, rom, &stamp) else { return };
+        if let Err(e) = gamelist_edit::set_played(&self.config.roms_dir, rom, count, &stamp) {
+            eprintln!("could not record the play: {e}");
         }
     }
 
     fn poll_scan(&mut self) {
         let Some(rx) = &self.scan_rx else { return };
-        let Ok((stamp, result)) = rx.try_recv() else { return };
+        let Ok(result) = rx.try_recv() else { return };
         self.scan_rx = None;
-        self.library_stamp = stamp;
         match result {
-            Ok(mut s) => {
+            Ok(s) => {
                 self.lists = collections::Lists::load(&self.collections_dir, &self.config.roms_dir);
-                // Favorites and plays go on the games first: collections copy them.
-                favorites::apply(&mut s, &favorites::load(&self.favorites_path));
-                Plays::load(&self.plays_path).apply(&mut s);
                 self.systems = collections::compose(s, &collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored });
                 self.scan_error = None;
             }
@@ -716,8 +687,10 @@ impl State {
                     self.save_list(&name);
                     self.toast(format!("Removed from «{name}»"));
                 }
-                Effect::SaveFavorites => {
-                    let _ = favorites::save(&self.favorites_path, &favorites::collect(&self.systems));
+                Effect::SetFavorite { path, favorite } => {
+                    if let Err(e) = gamelist_edit::set_favorite(&self.config.roms_dir, &path, favorite) {
+                        self.toast(format!("Could not write the gamelist: {e}"));
+                    }
                 }
                 Effect::Toast(t) => self.toast(t),
                 Effect::Service(r) => {
@@ -842,10 +815,8 @@ pub fn run() -> Result<(), String> {
     let collections_dir = config.paths.collections_dir.clone().unwrap_or_else(|| retrobox_es.as_ref().map_or_else(|| dirs.data.join("collections"), |d| d.join("collections")));
     let feature_store = game_settings::path(&config.paths, &dirs.config);
     let mut st = State {
-        favorites_path: dirs.data.join("favorites.txt"),
         lists: collections::Lists::load(&collections_dir, &config.roms_dir),
         collections_dir,
-        plays_path: dirs.data.join("plays.ini"),
         retrobox_on: install.is_some(),
         platform,
         config_loaded: config.clone(),
@@ -859,9 +830,6 @@ pub fn run() -> Result<(), String> {
         scan_rx: None,
         scan_place: None,
         scan_quiet: false,
-        library_stamp: 0,
-        stamp_rx: None,
-        stamp_at: Instant::now(),
         model: Model::default(),
         toast: None,
         theme_dirty: true,
@@ -932,7 +900,6 @@ pub fn run() -> Result<(), String> {
         st.refresh_status();
         st.poll_apps();
         st.poll_hold();
-        st.watch_library();
         pads.text_mode = st.model.settings.as_ref().is_some_and(retrolaunch_core::settings::Screen::wants_text) || st.model.features.as_ref().is_some_and(FeaturesView::wants_text);
         st.pad_infos = pads.pad_infos();
         st.pad_entries = pads
