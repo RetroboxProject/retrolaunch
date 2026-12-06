@@ -7,7 +7,6 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Svg {
     Settings,
-    System,
     Gamepad,
     BookOpen,
     Refresh,
@@ -52,7 +51,6 @@ impl Svg {
     fn source(self) -> &'static str {
         match self {
             Svg::Settings => icon!("settings"),
-            Svg::System => icon!("system"),
             Svg::Gamepad => icon!("gamepad-2"),
             Svg::BookOpen => icon!("book-open"),
             Svg::Refresh => icon!("reset-right-line"),

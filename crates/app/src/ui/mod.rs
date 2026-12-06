@@ -20,7 +20,7 @@ mod widgets;
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Fx, Gfx};
 use retrolaunch_core::dashboard::{self, TileKind};
-use retrolaunch_core::nav::{Focus, Footer, Hit, MenuKind, Model, Tab, ThemeEntry};
+use retrolaunch_core::nav::{Focus, Footer, Hit, Model, Tab, ThemeEntry};
 use retrolaunch_core::{Config, PowerAction, System};
 use retrolaunch_theme::{Color, Theme};
 
@@ -81,8 +81,6 @@ pub struct Ui {
     features_scroll: f32,
     /// 0..=1 progress of the menus' pop-in, restarted whenever the first menu opens.
     menu_t: f32,
-    /// 0..=1 visibility of the dock (it slides in and out).
-    dock_t: f32,
     /// Tab on screen, the one slid away from during a tab change and that change's progress.
     shown_tab: Tab,
     tab_from: Option<Tab>,
@@ -107,7 +105,7 @@ pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], modal_from: None, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, dock_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
+        Self { theme, hits: vec![], modal_from: None, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -129,13 +127,11 @@ impl Ui {
         let bar_h = 46.0 * k;
         let top = Rect::new(m, m * 0.7, screen.w - 2.0 * m, bar_h);
         let help_bar = Rect::new(m, screen.h - m * 0.5 - 24.0 * k, screen.w - 2.0 * m, 24.0 * k);
-        // The same large dock sits low on every screen, just above the help
-        // strip (the focused item's name appears above it).
+        // The dock sits low on the dashboard, just above the help strip (the focused item's name appears above it).
         let avail_top = top.bottom() + 14.0 * k;
         let dock_center = pt(screen.center().x, help_bar.y - 4.0 * k - 28.0 * k);
         let dock_area = Rect::from_center(dock_center, 10.0, 10.0);
-        // The dashboard keeps room for the dock; Gaming uses the whole height (the dock only
-        // appears over it with the Start menu).
+        // The dashboard keeps room for the dock; Gaming uses the whole height.
         let content_bottom = if model.tab == Tab::Dashboard { dock_center.y - 28.0 * k - 30.0 * k } else { help_bar.y - 10.0 * k };
         let content = Rect::new(m, avail_top, screen.w - 2.0 * m, content_bottom - avail_top);
 
@@ -171,9 +167,6 @@ impl Ui {
         }
         let menu_open = !model.menus.is_empty() && model.settings.is_none();
         self.menu_t = if menu_open { (self.menu_t + dt / 0.18).min(1.0) } else { 0.0 };
-        let dock_wanted = model.tab == Tab::Dashboard || model.menus.first().is_some_and(|m| m.kind == MenuKind::Main);
-        let step = dt / 0.2;
-        self.dock_t = if dock_wanted { (self.dock_t + step).min(1.0) } else { (self.dock_t - step).max(0.0) };
 
         if v.loading {
             g.text_anchored("Scanning ROMs…", FontId::Bold, 28.0 * k, self.theme.colors.on_bg, content.center(), 0.5, 0.5);
@@ -219,9 +212,9 @@ impl Ui {
         }
         self.top_bar(g, top, model, v, dt);
         // With the Start menu open the dock is drawn above its dimming, on any tab, so it can be focused.
-        let dock_over_menu = model.tab == Tab::Gaming || model.menus.first().is_some_and(|m| m.kind == MenuKind::Main);
-        if !dock_over_menu {
-            self.dock_animated(g, dock_area, model, k);
+        // The dock only exists on the dashboard.
+        if model.tab == Tab::Dashboard {
+            self.dock(g, dock_area, model);
         }
         let modal = !model.menus.is_empty()
             || model.players.is_some()
@@ -241,9 +234,6 @@ impl Ui {
             && model.features.as_ref().is_none_or(|f| f.edit.is_none());
         if !model.menus.is_empty() && model.settings.is_none() {
             self.menu(g, screen, model, v);
-        }
-        if dock_over_menu {
-            self.dock_animated(g, dock_area, model, k);
         }
         if model.players.is_some() {
             self.players(g, screen, model, v);
@@ -314,17 +304,6 @@ impl Ui {
             (Tab::Gaming, false) => self.systems_view(g, content, model, v, dt),
             (Tab::Gaming, true) => self.games_view(g, content, model, v, dt),
         }
-    }
-
-    /// The dock, sliding up from below the screen edge as it appears.
-    fn dock_animated(&mut self, g: &mut Gfx, area: Rect, model: &Model, k: f32) {
-        if self.dock_t <= 0.01 {
-            return;
-        }
-        let e = ease_out(self.dock_t);
-        g.fx = Fx { alpha: e, dy: (1.0 - e) * 60.0 * k, ..Fx::NONE };
-        self.dock(g, area, model);
-        g.fx = Fx::NONE;
     }
 
     // ------------------------------------------------------------ dashboard

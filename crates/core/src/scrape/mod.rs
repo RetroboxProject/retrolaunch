@@ -65,6 +65,9 @@ pub struct ScraperConfig {
     pub maps: bool,
     pub fanart: bool,
     pub box_back: bool,
+    /// Whether this build carries the ScreenScraper developer login (set at start-up, not stored).
+    #[serde(skip)]
+    pub screenscraper: bool,
 }
 
 impl Default for ScraperConfig {
@@ -90,11 +93,22 @@ impl Default for ScraperConfig {
             maps: false,
             fanart: false,
             box_back: false,
+            screenscraper: false,
         }
     }
 }
 
 impl ScraperConfig {
+    /// Does a scrape ask ScreenScraper? Only builds with its login can, whatever the setting says.
+    pub fn uses_screenscraper(&self) -> bool {
+        self.screenscraper && self.provider != Provider::SteamGridDb
+    }
+
+    /// Does a scrape ask SteamGridDB (it needs the user's key)?
+    pub fn uses_steamgriddb(&self) -> bool {
+        self.steamgriddb_key.as_deref().is_some_and(|k| !k.is_empty()) && (self.provider != Provider::ScreenScraper || !self.screenscraper)
+    }
+
     /// Does the configuration want `media`?
     pub fn wants(&self, media: Media) -> bool {
         match media {

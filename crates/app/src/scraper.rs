@@ -4,7 +4,7 @@
 
 use md5::{Digest, Md5};
 use retrolaunch_core::scrape::screenscraper::{self, DevLogin, RomQuery};
-use retrolaunch_core::scrape::{steamgriddb, Locale, Media, MediaSource, Provider, ScrapeError, Scraped, ScraperConfig};
+use retrolaunch_core::scrape::{steamgriddb, Locale, Media, MediaSource, ScrapeError, Scraped, ScraperConfig};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -19,12 +19,12 @@ const SOFT_NAME: &str = match option_env!("RETROLAUNCH_SCREENSCRAPER_SOFTNAME") 
 
 /// Whether at least one provider can be used with this build and configuration.
 pub fn available(cfg: &ScraperConfig) -> bool {
-    let grid = cfg.steamgriddb_key.as_deref().is_some_and(|k| !k.is_empty());
-    match cfg.provider {
-        Provider::Both => DEV_LOGIN.is_some() || grid,
-        Provider::ScreenScraper => DEV_LOGIN.is_some(),
-        Provider::SteamGridDb => grid,
-    }
+    cfg.uses_screenscraper() || cfg.uses_steamgriddb()
+}
+
+/// Is the ScreenScraper developer login part of this build?
+pub fn screenscraper_built_in() -> bool {
+    DEV_LOGIN.is_some()
 }
 
 /// What to scrape.
@@ -156,7 +156,7 @@ fn run(job: &Job, tx: &Sender<Event>) -> Result<Found, String> {
     let mut all = Scraped::default();
     let mut providers = Vec::new();
     let mut last_error: Option<ScrapeError> = None;
-    if DEV_LOGIN.is_some() && job.config.provider != Provider::SteamGridDb {
+    if job.config.uses_screenscraper() {
         match screenscraper_pass(&agent, job, tx) {
             Ok(s) => {
                 providers.push(s.provider);
@@ -165,7 +165,7 @@ fn run(job: &Job, tx: &Sender<Event>) -> Result<Found, String> {
             Err(e) => last_error = Some(e),
         }
     }
-    if let Some(key) = job.config.steamgriddb_key.as_deref().filter(|k| !k.is_empty() && job.config.provider != Provider::ScreenScraper) {
+    if let Some(key) = job.config.steamgriddb_key.as_deref().filter(|k| !k.is_empty() && job.config.uses_steamgriddb()) {
         let _ = tx.send(Event::Progress("Asking SteamGridDB…".into()));
         let title = all.fields.iter().find(|(k, _)| *k == "name").map_or(job.game_name.clone(), |(_, v)| v.clone());
         let have: Vec<Media> = all.media.iter().map(|(m, _)| *m).collect();

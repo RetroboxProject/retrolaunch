@@ -32,17 +32,19 @@ pub enum Tab {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockItem {
+    /// The Applications card, on the left.
     Apps,
-    Controllers,
+    /// The Start menu.
+    Menu,
     Power,
 }
 
 impl DockItem {
-    pub const ALL: [DockItem; 3] = [DockItem::Apps, DockItem::Controllers, DockItem::Power];
+    pub const ALL: [DockItem; 3] = [DockItem::Apps, DockItem::Menu, DockItem::Power];
     pub fn label(self) -> &'static str {
         match self {
             DockItem::Apps => "Applications",
-            DockItem::Controllers => "Controllers",
+            DockItem::Menu => "Main menu",
             DockItem::Power => "Power",
         }
     }
@@ -106,9 +108,10 @@ pub struct MenuState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MenuAction {
     Open(MenuKind),
-    OpenApps,
     OpenFeatures(FeatureTarget),
     OpenScraper,
+    /// The controllers (players) screen.
+    OpenPlayers,
     /// Put the current game in (or take it out of) the n-th entry of `Model::list_choices`.
     ToggleInList(usize),
     /// Show or hide the n-th collection of the Collections menu (automatic ones first).
@@ -609,8 +612,8 @@ impl Model {
 
     pub fn handle(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
-        // The dock is only reachable on the Gaming tab through the Start menu.
-        if self.tab == Tab::Gaming && self.menus.is_empty() && matches!(self.focus, Focus::Dock(_)) {
+        // The dock only exists on the dashboard.
+        if self.tab != Tab::Dashboard && matches!(self.focus, Focus::Dock(_)) {
             self.focus = Focus::Content;
         }
         if let Some(ask) = self.game_ask.take() {
@@ -644,8 +647,6 @@ impl Model {
             self.handle_players(b, ctx, &mut fx);
         } else if self.apps.is_some() {
             self.handle_apps(b, ctx, &mut fx);
-        } else if self.dock_in_main_menu() {
-            self.handle_menu_dock(b, ctx, &mut fx);
         } else if !self.menus.is_empty() {
             self.handle_menu(b, ctx, &mut fx);
         } else if b == Button::Start {
@@ -1060,11 +1061,7 @@ impl Model {
                         self.apps = Some(AppsView::default());
                         return;
                     }
-                    // Controllers go straight to the player cards.
-                    DockItem::Controllers => {
-                        self.players = Some(PlayersView::default());
-                        return;
-                    }
+                    DockItem::Menu => MenuKind::Main,
                     DockItem::Power => MenuKind::Power,
                 };
                 self.menus.push(MenuState { kind, cursor: 0 });
@@ -1395,6 +1392,7 @@ impl Model {
                     item.submenu = true;
                     system.push(item);
                 }
+                system.push(MenuItem::new("Controllers", OpenPlayers));
                 for (page, label) in [(Page::Network, "Network"), (Page::Bluetooth, "Bluetooth"), (Page::Audio, "Audio"), (Page::Display, "Display")] {
                     if page.available(env.caps) {
                         system.push(MenuItem::new(label, OpenSettings(page)));
@@ -1408,7 +1406,6 @@ impl Model {
                     first.section = Some("SYSTEM");
                 }
                 v.extend(system);
-                v.push(MenuItem::new("Shut down / restart", Open(MenuKind::Power)));
                 v
             }
             MenuKind::Settings => {
@@ -1633,11 +1630,7 @@ impl Model {
         let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
         let items = self.menu_items(top.kind, &env);
         let n = items.len().max(1);
-        let main = self.menus.len() == 1 && top.kind == MenuKind::Main;
         match b {
-            // Past either end of the Start menu the focus goes to the dock.
-            Button::Up if main && top.cursor == 0 => self.focus = Focus::Dock(DockItem::ALL.len() - 1),
-            Button::Down if main && top.cursor + 1 >= n => self.focus = Focus::Dock(0),
             Button::Up => self.menus.last_mut().unwrap().cursor = wrap(top.cursor, -1, n),
             Button::Down => self.menus.last_mut().unwrap().cursor = wrap(top.cursor, 1, n),
             Button::B => {
@@ -1653,41 +1646,6 @@ impl Model {
                     (Button::A, Some(kind)) => self.apply(MenuAction::OpenChoice(kind), ctx, fx),
                     _ => self.apply(item.action.clone(), ctx, fx),
                 }
-            }
-            _ => {}
-        }
-    }
-
-    /// Is the dock the focus of the open Start menu?
-    pub fn dock_in_main_menu(&self) -> bool {
-        matches!(self.focus, Focus::Dock(_)) && self.menus.len() == 1 && self.menus[0].kind == MenuKind::Main
-    }
-
-    /// Buttons while the dock under the Start menu has the focus.
-    fn handle_menu_dock(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
-        let Focus::Dock(i) = self.focus else { return };
-        let n = DockItem::ALL.len();
-        let _ = fx;
-        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
-        let last = self.menu_items(MenuKind::Main, &env).len().saturating_sub(1);
-        match b {
-            Button::Left => self.focus = Focus::Dock(i.saturating_sub(1)),
-            Button::Right => self.focus = Focus::Dock((i + 1).min(n - 1)),
-            // Up goes back to the last entry of the menu, Down to the first.
-            Button::Up | Button::Down => {
-                self.focus = Focus::Content;
-                if let Some(m) = self.menus.first_mut() {
-                    m.cursor = if b == Button::Up { last } else { 0 };
-                }
-            }
-            Button::B => self.focus = Focus::Content,
-            Button::Start => {
-                self.focus = Focus::Content;
-                self.menus.clear();
-            }
-            Button::A => {
-                self.handle_dock(Button::A, i);
-                self.focus = Focus::Content;
             }
             _ => {}
         }
@@ -1798,16 +1756,16 @@ impl Model {
                 self.menus.clear();
                 fx.push(Effect::OpenFeatures(target));
             }
+            MenuAction::OpenPlayers => {
+                self.menus.clear();
+                self.players = Some(PlayersView::default());
+            }
             MenuAction::OpenScraper => {
                 self.menus.clear();
                 let systems: Vec<(String, String)> = ctx.systems.iter().filter(|s| !s.collection && !crate::scrape::system_ids(s).is_empty()).map(|s| (s.id.clone(), s.fullname.clone())).collect();
                 let (menu, view) = crate::scrapermenu::ScraperMenu::open(&ctx.config.scraper, &systems);
                 self.scraper = Some(menu);
                 self.features = Some(view);
-            }
-            MenuAction::OpenApps => {
-                self.menus.clear();
-                self.apps = Some(AppsView::default());
             }
             MenuAction::ToggleInList(i) => {
                 let name = self.list_choices().get(i).cloned();
@@ -2213,25 +2171,6 @@ mod tests {
     }
 
     #[test]
-    fn start_menu_hands_the_focus_to_the_dock_past_its_ends() {
-        let mut f = Fx::new();
-        f.press(&[PageDown, Start]);
-        assert!(f.model.menus.len() == 1 && !f.model.dock_in_main_menu());
-        f.press(&[Up]);
-        assert!(matches!(f.model.focus, Focus::Dock(2)), "Up from the first entry reaches the dock");
-        f.press(&[Down]);
-        assert!(matches!(f.model.focus, Focus::Content));
-        assert_eq!(f.model.menus[0].cursor, 0, "and Down comes back to the first entry");
-        f.press(&[Up, Right, Left, B]);
-        assert!(matches!(f.model.focus, Focus::Content), "B returns to the menu");
-        let last = f.model.menus[0].cursor;
-        f.press(&[Down; 4]);
-        assert!(f.model.dock_in_main_menu(), "Down past the last entry (from {last})");
-        f.press(&[Right, Right, A]);
-        assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
-    }
-
-    #[test]
     fn clicking_outside_goes_back_one_level_or_leaves_the_first_menu() {
         let mut f = Fx::new();
         f.press(&[Start, Down, Down, A]); // Collections
@@ -2262,6 +2201,14 @@ mod tests {
     }
 
     #[test]
+    fn the_dock_opens_the_start_menu() {
+        let mut f = Fx::new();
+        f.press(&[Down, Down, Down, Right, A]);
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::Main));
+        assert!(!f.model.menu_items(MenuKind::Main, &MenuEnv { config: &f.config, power: &[], retrobox: false, themes: &[], systems: &f.systems, pads: &[], caps: Capabilities::default() }).iter().any(|i| i.label.starts_with("Shut down")), "power is only in the dock");
+    }
+
+    #[test]
     fn dock_and_power_confirmation() {
         let mut f = Fx::new();
         // Dashboard: go down past the tiles → dock
@@ -2280,7 +2227,7 @@ mod tests {
     #[test]
     fn power_effect_requires_confirmation_step() {
         let mut f = Fx::new();
-        f.press(&[Start, Down, Down, Down, A]); // Apagar / reiniciar
+        f.press(&[Down, Down, Down, Right, Right, A]); // dock → Power
         assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
         let fx1 = f.press(&[A]);
         assert!(fx1.is_empty());
@@ -2636,9 +2583,9 @@ mod players_tests {
     }
 
     #[test]
-    fn dock_controllers_opens_the_player_cards() {
-        let mut m = Model { focus: Focus::Dock(1), ..Model::default() };
-        run(&mut m, 2, &[Button::A]);
+    fn the_main_menu_entry_opens_the_player_cards() {
+        let mut m = Model::default();
+        run(&mut m, 2, &[Button::Start, Button::Down, Button::Down, Button::Down, Button::A]);
         assert!(m.players.is_some());
         assert!(m.menus.is_empty());
     }

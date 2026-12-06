@@ -23,7 +23,7 @@ configurable in `~/.config/retrolaunch/config.toml`).
 
 UI behaviour: only the d-pad/arrows (and the on-screen keyboard) repeat while held; A, Enter, Start
 and clicks act once per press. Every modal has buttons under it (Back/Cancel, Save/Accept) that work
-with the mouse too. In Gaming the dock is hidden and slides in with the Start menu; menus pop in from
+with the mouse too. The dock exists only on the Dashboard (Applications on the left, the Start menu, Power); menus pop in from
 their centre, Dashboard ↔ systems slide and system list ↔ game list fade. Messages go through
 `retrolaunch_core::notify` (stacked notices with optional progress), ready for downloads or
 background-music announcements.
@@ -54,10 +54,10 @@ Gamepads are read through the raw SDL joystick API and mapped with EmulationStat
 `<config>/es_input.cfg`), so both frontends share one setup. Unknown devices fall back to
 the SDL game controller database. If a joystick has no configuration, pressing a button on it
 opens the "hold a button to configure" popup (never triggered by the keyboard), followed by
-the input-by-input mapper (hold an input to skip it). Dock → Controllers lets you remap
+the input-by-input mapper (hold an input to skip it). Main menu → Controllers lets you remap
 any gamepad or the keyboard.
 
-Dock → Controllers opens one card per gamepad in player order (the order passed to
+Main menu → Controllers opens one card per gamepad in player order (the order passed to
 `retrobox-launch` as `-p1…`, `-p2…`). A remaps the pad under the cursor, Y picks a card up and the
 d-pad moves it (swapping players), X configures the keyboard (also a button under the cards).
 Cards can also be dragged with the mouse or a finger. Pressing a pad's HOTKEY (or SELECT if it has
@@ -244,7 +244,7 @@ pages are all drawn from the same `Item` description, so new screens can reuse t
 - **Mouse and touch:** rows, tiles and buttons show hover and pressed feedback; menus and dialogs also work with the physical keyboard and the gamepad.
 - **Transitions:** the system list and a game list slide vertically (up when entering, down when returning); menus pop in from their centre.
 - **Game settings / Additional settings:** boolean options are switches, features are grouped into submenus (as in EmulationStation) and duplicated keys appear once.
-- **Start menu:** has no Back button (Start, B or a click outside close it); The menu has two sections: **Frontend** (Frontend settings, Scraping, Collections and game lists, Game settings) and **System** (keyboard layout with Retrobox, network, Bluetooth, audio, display, then shut down). *Frontend settings* holds the launcher's own options (theme, default view). The dock has Applications, Controllers and Power. A click outside any popup goes back one level (or closes a first-level menu); the date picker and value lists replace the page behind them. The dock is always visible; Down from the last entry (or Up from the first) moves the focus to the dock.
+- **Start menu:** has no Back button (Start, B or a click outside close it); The menu has two sections: **Frontend** (Frontend settings, Scraping, Collections and game lists, Game settings) and **System** (controllers, keyboard layout with Retrobox, network, Bluetooth, audio, display, ). *Frontend settings* holds the launcher's own options (theme, default view). Shutting down is only in the dock. A click outside any popup goes back one level (or closes a first-level menu); the date picker and value lists replace the page behind them.
 - **Text fields:** the on-screen keyboard field grows downwards (up to 86% of the screen height); the physical keyboard types into it.
 - **Keyboard layout (Retrobox only):** Main menu → Keyboard layout calls `retrobox-system-settings keyboard`; the on-screen keyboard follows the chosen layout. It applies to the session after a restart.
 - **Scraping menu** (Main menu → Frontend → Scraping), laid out like EmulationStation's: tabs **SCRAPE** (source, games to scrape for, recently scraped filter, systems included, *Scrape now* = Start), **OPTIONS** (image/box/logo source, region, overwrite switches, what to scrape) and **ACCOUNTS** (ScreenScraper user/password, SteamGridDB key). L1/R1 or a click change the tab. The settings are the `[scraper]` section of `config.toml`. A bulk scrape runs in the background with a progress notice and writes `scrapedate` to each game.
@@ -253,7 +253,7 @@ pages are all drawn from the same `Item` description, so new screens can reuse t
 - **Performance:** `RL_PERF=1` prints the frames whose drawing takes 8 ms or more.
 - **Release date:** edited with a calendar (decade, year, month and day views).
 - **Scrap:** in the game menu, or with Select / the *Scrap* button in the metadata editor. Providers: ScreenScraper and SteamGridDB, following EmulationStation's `ScreenScraper.cpp`. Media is saved as `<system>/<images|videos|manuals>/<rom>-<suffix>.<ext>` and referenced in `gamelist.xml`.
-  - ScreenScraper needs the developer login at **compile time**:
+  - ScreenScraper needs the developer login at **compile time** (without it ScreenScraper is not offered at all and its account rows are hidden):
     `RETROLAUNCH_SCREENSCRAPER_DEV='devid=...&devpassword=...' RETROLAUNCH_SCREENSCRAPER_SOFTNAME=retrolaunch cargo build --release`. Without it only SteamGridDB can be used.
   - `config.toml`:
 

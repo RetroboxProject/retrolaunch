@@ -49,8 +49,14 @@ impl ScraperMenu {
     /// Builds the pages from the settings: the menu, and the first tab's page to show.
     /// `systems` are the `(id, full name)` that can be scraped.
     pub fn open(cfg: &ScraperConfig, systems: &[(String, String)]) -> (Self, FeaturesView) {
-        // SCRAPE
+        // SCRAPE: without the ScreenScraper login in the build, SteamGridDB is the only source.
+        let providers = if cfg.screenscraper {
+            vec![choice("ScreenScraper + SteamGridDB", "both"), choice("ScreenScraper", "screenscraper"), choice("SteamGridDB", "steamgriddb")]
+        } else {
+            vec![choice("SteamGridDB", "steamgriddb")]
+        };
         let provider = match cfg.provider {
+            _ if !cfg.screenscraper => "steamgriddb",
             Provider::Both => "both",
             Provider::ScreenScraper => "screenscraper",
             Provider::SteamGridDb => "steamgriddb",
@@ -58,7 +64,7 @@ impl ScraperMenu {
         let days = |d: u32| (if d == 0 { "NO".to_string() } else { format!("LAST {d} DAYS") }, d.to_string());
         let recent: Vec<Choice> = [0, 1, 7, 15, 31, 90, 365].into_iter().map(days).map(|(n, v)| Choice { name: if v == "1" { "LAST DAY".into() } else { n }, value: v }).collect();
         let mut scrape = vec![
-            feature("provider", "SCRAPE FROM", "SOURCE", vec![choice("ScreenScraper + SteamGridDB", "both"), choice("ScreenScraper", "screenscraper"), choice("SteamGridDB", "steamgriddb")], "Where the data comes from"),
+            feature("provider", "SCRAPE FROM", "SOURCE", providers, "Where the data comes from"),
             feature("media_filter", "GAMES TO SCRAPE FOR", "FILTERS", vec![choice("ALL", "all"), choice("GAMES MISSING ANY MEDIA", "missing_any"), choice("GAMES MISSING ALL MEDIA", "missing_all")], "Which games are visited"),
             feature("recent_days", "IGNORE RECENTLY SCRAPED GAMES", "FILTERS", recent, "Skip games scraped lately"),
         ];
@@ -118,11 +124,12 @@ impl ScraperMenu {
         });
 
         // ACCOUNTS
-        let accounts = vec![
-            feature("screenscraper_user", "USERNAME", "SCREENSCRAPER", Vec::new(), "ScreenScraper account (optional)"),
-            feature("screenscraper_password", "PASSWORD", "SCREENSCRAPER", Vec::new(), "ScreenScraper password"),
-            feature("steamgriddb_key", "API KEY", "STEAMGRIDDB", Vec::new(), "SteamGridDB API key"),
-        ];
+        let mut accounts = Vec::new();
+        if cfg.screenscraper {
+            accounts.push(feature("screenscraper_user", "USERNAME", "SCREENSCRAPER", Vec::new(), "ScreenScraper account (optional)"));
+            accounts.push(feature("screenscraper_password", "PASSWORD", "SCREENSCRAPER", Vec::new(), "ScreenScraper password"));
+        }
+        accounts.push(feature("steamgriddb_key", "API KEY", "STEAMGRIDDB", Vec::new(), "SteamGridDB API key"));
         let accounts_view = page("SCRAPER", accounts, |k| match k {
             "screenscraper_user" => cfg.screenscraper_user.clone(),
             "screenscraper_password" => cfg.screenscraper_password.clone(),
@@ -163,7 +170,7 @@ mod tests {
     use super::*;
 
     fn menu() -> (ScraperMenu, FeaturesView) {
-        ScraperMenu::open(&ScraperConfig::default(), &[("snes".into(), "Super Nintendo".into()), ("nes".into(), "NES".into())])
+        ScraperMenu::open(&ScraperConfig { screenscraper: true, ..ScraperConfig::default() }, &[("snes".into(), "Super Nintendo".into()), ("nes".into(), "NES".into())])
     }
 
     #[test]

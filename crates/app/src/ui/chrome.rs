@@ -119,7 +119,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         let items = [
             (DockItem::Apps, Icon::Apps),
-            (DockItem::Controllers, Icon::Gamepad),
+            (DockItem::Menu, Icon::Gear),
             (DockItem::Power, Icon::Power),
         ];
         let palette = |i: usize| c.tile_palette[[4, 1, 7, 0][i % 4] % c.tile_palette.len()];

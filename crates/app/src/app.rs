@@ -1103,6 +1103,7 @@ pub fn run() -> Result<(), String> {
         eprintln!("could not move system settings to {}: {e}", systems_path.display());
     }
     let mut config = Config::load_or_create(&config_path);
+    config.scraper.screenscraper = crate::scraper::screenscraper_built_in();
     config.systems = retrolaunch_core::sysconfig::SystemSettings::load(&systems_path);
     let mut fullscreen = false;
     let mut roms_from_cli = false;
