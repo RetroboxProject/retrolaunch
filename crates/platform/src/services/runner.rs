@@ -16,6 +16,11 @@ pub struct Output {
 }
 
 impl Output {
+    /// `Ok(())` when the command succeeded, otherwise its reason.
+    pub fn success_or_reason(&self) -> ServiceResult<()> {
+        if self.success { Ok(()) } else { Err(ServiceError::Failed(self.reason())) }
+    }
+
     /// Last non-empty line of stderr (or stdout): the tool's own explanation of a failure.
     pub fn reason(&self) -> String {
         let pick = |s: &str| s.lines().rev().map(str::trim).find(|l| !l.is_empty()).map(str::to_string);

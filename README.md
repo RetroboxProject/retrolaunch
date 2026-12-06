@@ -67,11 +67,14 @@ Retrobox use, behind traits in `core::services` so Android/Switch can plug in th
 | Display | `wlr-randr` (wlroots), else `xrandr` | screen and resolution; the new mode is on trial for 15 s and reverts unless confirmed |
 
 Audio, Bluetooth and Network use the same focusable cards as the Players screen (shared
-`core::cards` navigation and `ui/card.rs` drawing). Shortcuts: Audio X mute · Y test sound
-(↓ for device and volume); Bluetooth A connect/disconnect · X scan · Y on/off · Select forget;
-Network A Wi-Fi list · Y Wi-Fi on/off. The Wi-Fi list and Display stay as lists (A activates,
-←/→ changes a value, X forgets, Select refreshes). Wi-Fi passwords are typed on an on-screen
-keyboard (gamepad) or the physical keyboard.
+`core::cards` navigation and `ui/card.rs` drawing); on/off switches sit in rows under the cards
+(↓). Button prompts are never drawn inside a modal: the global footer shows them
+(`Screen::hints()`). Network: Ethernet card and switch appear only while a cable is plugged in and
+come first, then the Wi-Fi status card, the *Available Wi-Fi* card (A opens the list) and the Wi-Fi
+switch. Bluetooth: one card per paired device (A connect/disconnect, Select forget), a final
+*Available* card opening the list of new devices (A pairs), and the Bluetooth switch. Audio: X mute ·
+Y test sound (↓ for device and volume). The lists and Display stay as lists (A activates, ←/→
+changes a value). Wi-Fi passwords are typed on an on-screen keyboard (gamepad) or the physical keyboard.
 The service calls run one at a time on a worker thread; the UI never blocks.
 
 ## Development

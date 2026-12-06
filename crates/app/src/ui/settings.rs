@@ -7,7 +7,7 @@ use super::Ui;
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
 use retrolaunch_core::nav::Hit;
-use retrolaunch_core::settings::{text, Body, CardPage, ControlKind, Dialog, Row, RowKind, Screen, TRIAL_SECS};
+use retrolaunch_core::settings::{text, Body, CardPage, ControlKind, Dialog, Row, RowKind, Screen};
 use retrolaunch_core::vkeyboard::{Key, Keyboard, Layer};
 use retrolaunch_theme::Color;
 
@@ -51,8 +51,6 @@ impl Ui {
             let h = track.h * shown as f32 / rows.len() as f32;
             g.fill_rrect(Rect::new(track.x, track.y + track.h * first as f32 / rows.len() as f32, track.w, h), 1.5 * k, c.text_dim.with_alpha_mul(0.5));
         }
-        let hint = page_hint(s);
-        g.text_anchored(hint, FontId::Regular, 14.0 * k, c.text_dim, pt(panel.center().x, panel.bottom() - foot * 0.45), 0.5, 0.5);
 
         self.settings_dialogs(g, screen, s);
     }
@@ -63,10 +61,10 @@ impl Ui {
                 let retrolaunch_core::settings::KeyPurpose::WifiPassword { ssid } = purpose;
                 self.keyboard_dialog(g, screen, &format!("{} {ssid}", text::ENTER_PASSWORD), keyboard);
             }
-            Some(Dialog::Confirm { question, subject, .. }) => self.message_dialog(g, screen, question, subject, "A Yes     B No"),
+            Some(Dialog::Confirm { question, subject, .. }) => self.message_dialog(g, screen, question, subject),
             Some(Dialog::Trial { remaining, .. }) => {
                 let left = format!("Reverting in {} s", remaining.max(0.0).ceil() as u32);
-                self.message_dialog(g, screen, text::KEEP_RESOLUTION, &left, &format!("A Keep     B Revert  ({} s)", TRIAL_SECS as u32));
+                self.message_dialog(g, screen, text::KEEP_RESOLUTION, &left);
             }
             None => {}
         }
@@ -77,7 +75,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         let ctrl_h = 50.0 * k;
         let controls_h = if page.controls.is_empty() { 0.0 } else { 14.0 * k + ctrl_h * page.controls.len() as f32 };
-        let h = 96.0 * k + CARD_H * k + controls_h + 70.0 * k;
+        let h = 96.0 * k + CARD_H * k + controls_h + 30.0 * k;
         let cards_w = (page.cards.len().clamp(2, 3) as f32) * 216.0 * k + 64.0 * k;
         let subtitle = s.busy().filter(|b| b != &text::LOADING).map_or(page.subtitle.as_str(), |b| b);
         let panel = self.modal_panel(g, screen, cards_w.max(640.0 * k), h, s.title(), subtitle);
@@ -110,6 +108,7 @@ impl Ui {
                 kind: match ctrl.kind {
                     ControlKind::Choice => RowKind::Choice,
                     ControlKind::Slider(p) => RowKind::Slider(p),
+                    ControlKind::Toggle(on) => RowKind::Toggle(on),
                 },
             };
             let rect = Rect::new(panel.x + 24.0 * k, y, panel.w - 48.0 * k, ctrl_h - 4.0 * k);
@@ -117,7 +116,6 @@ impl Ui {
             self.hits.push((rect, Hit::Control(i)));
             y += ctrl_h;
         }
-        self.modal_hint(g, panel, &page.hints);
     }
 
     fn setting_row(&mut self, g: &mut Gfx, rect: Rect, row: &Row, selected: bool) {
@@ -221,14 +219,13 @@ impl Ui {
         g.text_fit(&row.label, FontId::Regular, 19.0 * k, fg_label, Rect::new(label_x, rect.y, (limit - label_x).max(40.0 * k), rect.h), 0.0);
     }
 
-    fn message_dialog(&mut self, g: &mut Gfx, screen: Rect, title: &str, body: &str, hint: &str) {
+    fn message_dialog(&mut self, g: &mut Gfx, screen: Rect, title: &str, body: &str) {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, Color::rgba(0, 0, 0, 120));
         let panel = Rect::from_center(screen.center(), (520.0 * k).min(screen.w - 40.0 * k), 170.0 * k);
         self.card(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
         g.text_anchored(title, FontId::Bold, 21.0 * k, c.text, pt(panel.center().x, panel.y + 42.0 * k), 0.5, 0.5);
         g.text_fit(body, FontId::Regular, 18.0 * k, c.text_dim, Rect::new(panel.x + 24.0 * k, panel.y + 66.0 * k, panel.w - 48.0 * k, 40.0 * k), 0.5);
-        g.text_anchored(hint, FontId::Bold, 15.0 * k, c.accent, pt(panel.center().x, panel.bottom() - 30.0 * k), 0.5, 0.5);
     }
 
     fn keyboard_dialog(&mut self, g: &mut Gfx, screen: Rect, title: &str, kb: &Keyboard) {
@@ -281,21 +278,6 @@ impl Ui {
                 self.hits.push((rect, Hit::Key(r, col)));
             }
         }
-        let reveal = if kb.masked { "Select Show   " } else { "Select Shift   " };
-        let hint = format!("A Type   X Delete   Y Space   {reveal}Start OK   B Cancel");
-        g.text_anchored(&hint, FontId::Regular, 14.0 * k, c.text_dim, pt(panel.center().x, panel.bottom() - 20.0 * k), 0.5, 0.5);
-    }
-}
-
-/// Button help line of a page (the first row decides, as pages share their layout).
-fn page_hint(s: &Screen) -> &'static str {
-    use retrolaunch_core::settings::Page;
-    match s.page() {
-        Some(Page::WifiList) => "A Connect   X Forget   Select Refresh   B Back",
-        Some(Page::Bluetooth) => "A Connect / Disconnect   X Remove   Select Scan   B Back",
-        Some(Page::Audio) => "Left/Right Change   A Select   B Back",
-        Some(Page::Display) => "Left/Right Change   A Apply   B Back",
-        _ => "A Select   B Back",
     }
 }
 

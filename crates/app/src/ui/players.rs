@@ -84,7 +84,5 @@ impl Ui {
         g.icon(Icon::Keyboard, Rect::from_center(pt(btn.x + 26.0 * k, btn.center().y), 22.0 * k, 22.0 * k), c.text);
         g.text_anchored(label, FontId::Bold, 16.0 * k, c.text, pt(btn.x + 46.0 * k, btn.center().y), 0.0, 0.5);
         self.hits.push((btn, Hit::KeyboardConfig));
-        let hint = if pv.grabbed { "D-pad  Move      A  Drop      B  Drop" } else { "A  Remap      Y  Move      B  Back" };
-        self.modal_hint(g, panel, hint);
     }
 }

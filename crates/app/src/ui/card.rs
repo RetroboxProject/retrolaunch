@@ -132,7 +132,7 @@ impl Ui {
     }
 
     /// Opaque modal panel with a centered title and optional subtitle. Returns
-    /// the panel rectangle; the caller fills it and draws the hint line.
+    /// the panel rectangle; the caller fills it.
     pub(super) fn modal_panel(&mut self, g: &mut Gfx, screen: Rect, w: f32, h: f32, title: &str, subtitle: &str) -> Rect {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, c.overlay);
@@ -143,11 +143,6 @@ impl Ui {
             g.text_anchored(subtitle, FontId::Regular, 15.0 * k, c.text_dim, pt(panel.center().x, panel.y + 62.0 * k), 0.5, 0.5);
         }
         panel
-    }
-
-    pub(super) fn modal_hint(&mut self, g: &mut Gfx, panel: Rect, hint: &str) {
-        let (k, c) = (self.k, self.theme.colors.clone());
-        g.text_anchored(hint, FontId::Bold, 15.0 * k, c.text_dim, pt(panel.center().x, panel.bottom() - 28.0 * k), 0.5, 0.5);
     }
 
     /// Rectangles for `n` cards in one horizontal row inside `area`, centered when

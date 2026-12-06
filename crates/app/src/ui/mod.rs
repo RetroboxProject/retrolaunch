@@ -110,7 +110,6 @@ impl Ui {
         }
         self.top_bar(g, top, model, v, dt);
         self.dock(g, dock_area, model);
-        self.help_bar(g, help_bar, model, v);
         if !model.menus.is_empty() && model.settings.is_none() {
             self.menu(g, screen, model, v);
         }
@@ -120,6 +119,7 @@ impl Ui {
         if let Some(s) = &model.settings {
             self.settings_screen(g, screen, s);
         }
+        self.help_bar(g, help_bar, model, v);
         if let Some(o) = v.overlay {
             self.overlay(g, screen, o);
         }

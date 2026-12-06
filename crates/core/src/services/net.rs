@@ -14,6 +14,17 @@ pub struct WifiNetwork {
     pub saved: bool,
 }
 
+/// A wired interface with a cable plugged in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ethernet {
+    pub device: String,
+    /// The interface is allowed to connect (the user's on/off switch).
+    pub enabled: bool,
+    pub ip: Option<String>,
+    /// Link speed in Mb/s, when known.
+    pub speed_mbps: Option<u32>,
+}
+
 /// Overall connectivity state shown on the network page.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetState {
@@ -21,12 +32,13 @@ pub struct NetState {
     pub wifi_enabled: bool,
     /// Connected Wi-Fi network, if any.
     pub ssid: Option<String>,
-    pub ip: Option<String>,
+    pub wifi_ip: Option<String>,
+    /// `Some` only while a cable is physically connected: without one there is
+    /// nothing to show or switch.
+    pub ethernet: Option<Ethernet>,
     pub hostname: String,
     /// Internet reachable (NetworkManager connectivity `full`).
     pub online: bool,
-    /// A wired connection is up.
-    pub wired: bool,
 }
 
 /// Splits one line of `nmcli -t` output on unescaped `:` (`\:` and `\\` are escapes).
@@ -117,17 +129,49 @@ impl Device {
     }
 }
 
-/// Builds a [`NetState`] from the pieces the backend collects.
-pub fn build_state(devices: &[Device], wifi_enabled: bool, ip: Option<String>, hostname: String, connectivity: &str) -> NetState {
-    let wifi = devices.iter().find(|d| d.kind == "wifi");
+/// What `nmcli -t -f WIRED-PROPERTIES.CARRIER,CAPABILITIES.SPEED,IP4.ADDRESS device show DEV` says.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DeviceShow {
+    /// Cable detected (`None` for devices without carrier information, like Wi-Fi).
+    pub carrier: Option<bool>,
+    pub speed_mbps: Option<u32>,
+    pub ip: Option<String>,
+}
+
+pub fn parse_device_show(text: &str) -> DeviceShow {
+    let mut out = DeviceShow::default();
+    for line in text.lines() {
+        let f = split_terse(line);
+        let (Some(key), Some(val)) = (f.first(), f.get(1)) else { continue };
+        if key == "WIRED-PROPERTIES.CARRIER" {
+            out.carrier = Some(val == "on");
+        } else if key == "CAPABILITIES.SPEED" {
+            out.speed_mbps = val.split_whitespace().next().and_then(|n| n.parse().ok());
+        } else if key.starts_with("IP4.ADDRESS") && out.ip.is_none() {
+            out.ip = val.split('/').next().map(str::to_string).filter(|i| !i.is_empty());
+        }
+    }
+    out
+}
+
+/// Builds a [`NetState`] from the pieces the backend collects. `wifi` and
+/// `wired` describe the first Wi-Fi and Ethernet devices, if any.
+pub fn build_state(devices: &[Device], wifi_enabled: bool, wifi: &DeviceShow, wired: &DeviceShow, hostname: String, connectivity: &str) -> NetState {
+    let wifi_dev = devices.iter().find(|d| d.kind == "wifi");
+    let ethernet = devices.iter().find(|d| d.kind == "ethernet").filter(|_| wired.carrier == Some(true)).map(|d| Ethernet {
+        device: d.name.clone(),
+        enabled: d.state.starts_with("connected") || d.state == "connecting" || d.state.starts_with("connecting"),
+        ip: wired.ip.clone(),
+        speed_mbps: wired.speed_mbps,
+    });
     NetState {
-        wifi_available: wifi.is_some(),
+        wifi_available: wifi_dev.is_some(),
         wifi_enabled,
-        ssid: wifi.filter(|d| d.is_up()).map(|d| d.connection.clone()),
-        ip: ip.map(|i| i.split('/').next().unwrap_or(&i).to_string()).filter(|i| !i.is_empty()),
+        ssid: wifi_dev.filter(|d| d.is_up()).map(|d| d.connection.clone()),
+        wifi_ip: wifi.ip.clone(),
+        ethernet,
         hostname,
         online: connectivity.trim() == "full",
-        wired: devices.iter().any(|d| d.kind == "ethernet" && d.is_up()),
     }
 }
 
@@ -160,18 +204,40 @@ mod tests {
     }
 
     #[test]
-    fn state_from_devices() {
-        let d = parse_devices("wlp3s0:wifi:connected:Home\nlo:loopback:connected (externally):lo\neno1:ethernet:unavailable:\n");
-        let s = build_state(&d, true, Some("192.168.1.12/24".into()), "pc".into(), "full\n");
-        assert_eq!(s.ssid.as_deref(), Some("Home"));
-        assert_eq!(s.ip.as_deref(), Some("192.168.1.12"));
-        assert!(s.online && s.wifi_available && !s.wired);
+    fn device_show_parsing() {
+        let s = parse_device_show("WIRED-PROPERTIES.CARRIER:on\nCAPABILITIES.SPEED:1000 Mb/s\nIP4.ADDRESS[1]:192.168.1.5/24\nIP4.ADDRESS[2]:10.0.0.1/8\n");
+        assert_eq!(s, DeviceShow { carrier: Some(true), speed_mbps: Some(1000), ip: Some("192.168.1.5".into()) });
+        let s = parse_device_show("WIRED-PROPERTIES.CARRIER:off\nCAPABILITIES.SPEED:unknown\n");
+        assert_eq!((s.carrier, s.speed_mbps, s.ip), (Some(false), None, None));
+        assert_eq!(parse_device_show("IP4.ADDRESS[1]:10.0.0.2/24").carrier, None);
     }
 
     #[test]
-    fn no_wifi_device() {
-        let d = parse_devices("eno1:ethernet:connected:Wired\n");
-        let s = build_state(&d, false, None, "pc".into(), "none");
-        assert!(!s.wifi_available && s.wired && !s.online && s.ssid.is_none());
+    fn state_from_devices() {
+        let d = parse_devices("wlp3s0:wifi:connected:Home\nlo:loopback:connected (externally):lo\neno1:ethernet:unavailable:\n");
+        let wifi = DeviceShow { ip: Some("192.168.1.12".into()), ..DeviceShow::default() };
+        let cable_off = DeviceShow { carrier: Some(false), ..DeviceShow::default() };
+        let s = build_state(&d, true, &wifi, &cable_off, "pc".into(), "full\n");
+        assert_eq!(s.ssid.as_deref(), Some("Home"));
+        assert_eq!(s.wifi_ip.as_deref(), Some("192.168.1.12"));
+        assert!(s.online && s.wifi_available);
+        assert_eq!(s.ethernet, None, "no cable: nothing to show");
+    }
+
+    #[test]
+    fn ethernet_appears_only_with_a_cable() {
+        let wired = DeviceShow { carrier: Some(true), speed_mbps: Some(1000), ip: Some("10.0.0.5".into()) };
+        let up = parse_devices("eno1:ethernet:connected:Wired\n");
+        let s = build_state(&up, false, &DeviceShow::default(), &wired, "pc".into(), "full");
+        let e = s.ethernet.expect("cable present");
+        assert!(e.enabled);
+        assert_eq!((e.ip.as_deref(), e.speed_mbps, e.device.as_str()), (Some("10.0.0.5"), Some(1000), "eno1"));
+        assert!(!s.wifi_available);
+        // Cable plugged but switched off by the user.
+        let off = parse_devices("eno1:ethernet:disconnected:\n");
+        let e = build_state(&off, false, &DeviceShow::default(), &wired, "pc".into(), "none").ethernet.expect("cable present");
+        assert!(!e.enabled);
+        // Interface missing altogether.
+        assert_eq!(build_state(&[], false, &DeviceShow::default(), &wired, "pc".into(), "none").ethernet, None);
     }
 }

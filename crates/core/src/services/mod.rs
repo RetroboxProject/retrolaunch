@@ -37,6 +37,8 @@ pub trait NetworkService: Send + Sync {
     /// Rescans and lists Wi-Fi networks.
     fn scan(&self) -> ServiceResult<Vec<WifiNetwork>>;
     fn set_wifi_enabled(&self, on: bool) -> ServiceResult<()>;
+    /// Lets the wired interface connect (or disconnects it).
+    fn set_ethernet_enabled(&self, on: bool) -> ServiceResult<()>;
     /// Connects to `ssid`, using the saved profile when `password` is `None`.
     fn connect(&self, ssid: &str, password: Option<&str>) -> ServiceResult<()>;
     /// Deletes the saved profile for `ssid`.
@@ -87,6 +89,7 @@ pub enum Request {
     NetRefresh,
     NetScan,
     NetSetWifi(bool),
+    NetSetEthernet(bool),
     NetConnect { ssid: String, password: Option<String> },
     NetForget(String),
     BtRefresh,
@@ -108,7 +111,7 @@ impl Request {
     pub fn domain(&self) -> Domain {
         use Request::*;
         match self {
-            NetRefresh | NetScan | NetSetWifi(_) | NetConnect { .. } | NetForget(_) => Domain::Network,
+            NetRefresh | NetScan | NetSetWifi(_) | NetSetEthernet(_) | NetConnect { .. } | NetForget(_) => Domain::Network,
             BtRefresh | BtScan | BtSetPower(_) | BtConnect(_) | BtDisconnect(_) | BtRemove(_) => Domain::Bluetooth,
             AudioRefresh | AudioSetDefault { .. } | AudioSetVolume { .. } | AudioToggleMute { .. } | AudioTest => Domain::Audio,
             DisplayRefresh | DisplayApply { .. } => Domain::Display,
@@ -168,11 +171,12 @@ impl Services {
         }
         use Request::*;
         Ok(match req {
-            NetRefresh | NetScan | NetSetWifi(_) | NetConnect { .. } | NetForget(_) => {
+            NetRefresh | NetScan | NetSetWifi(_) | NetSetEthernet(_) | NetConnect { .. } | NetForget(_) => {
                 let n = need(&self.network, "network settings")?;
                 match req {
                     NetScan => return Ok(Reply::Wifi(n.scan()?)),
                     NetSetWifi(on) => n.set_wifi_enabled(on)?,
+                    NetSetEthernet(on) => n.set_ethernet_enabled(on)?,
                     NetConnect { ssid, password } => n.connect(&ssid, password.as_deref())?,
                     NetForget(ssid) => n.forget(&ssid)?,
                     _ => {}
@@ -233,6 +237,9 @@ mod tests {
         }
         fn set_wifi_enabled(&self, on: bool) -> ServiceResult<()> {
             self.calls.lock().unwrap().push(format!("wifi {on}"));
+            Ok(())
+        }
+        fn set_ethernet_enabled(&self, _: bool) -> ServiceResult<()> {
             Ok(())
         }
         fn connect(&self, ssid: &str, password: Option<&str>) -> ServiceResult<()> {
