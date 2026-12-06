@@ -4,11 +4,12 @@ Hybrid launcher (dashboard + gaming frontend) in Rust, designed for gamepad, key
 See `CLAUDE.md` for the specification.
 
 ```
-crates/core      pure, testable domain: Button, navigation model (nav), gamelist.xml,
+crates/core      pure, testable domain: Button, navigation model (nav), settings pages, services
+                 (traits + parsers), on-screen keyboard, gamelist.xml,
                  Batocera systems, scanner, sorting/jumping, favorites, dashboard, config,
                  Retrobox integration and launch command building
 crates/theme     TOML theme engine (inheritance, color references), no graphics
-crates/platform  per-OS implementations (Linux/XDG for now; Android pending)
+crates/platform  per-OS implementations (Linux: XDG, NetworkManager, BlueZ, PipeWire; Android pending)
 crates/app       SDL2: gfx (shapes, text, images), input (keyboard/gamepad/mouse) and views
 ```
 
@@ -50,3 +51,30 @@ Dock → Controllers → Players shows one card per gamepad in player order (the
 players, X to remap that pad. Pressing a pad's HOTKEY (or SELECT if it has none) highlights its
 card. The order is saved in `config.toml` (`player_order`, keyed by GUID so identical pads keep
 their relative order). Motion sensors (IMU) are ignored.
+
+## System settings (network, Bluetooth, audio, display)
+
+Dock → Settings lists the pages whose service the platform provides (a missing tool hides its
+entry). The pages follow Batocera EmulationStation's layout and use the same tools Batocera and
+Retrobox use, behind traits in `core::services` so Android/Switch can plug in their own:
+
+| Page | Linux backend | Notes |
+| --- | --- | --- |
+| Network | NetworkManager (`nmcli`) | status, IP, hostname, Wi-Fi on/off, scan/connect/forget; passwords go through stdin, never argv |
+| Bluetooth | BlueZ (`bluetoothctl`) | power, scan, pair+trust+connect, disconnect, remove |
+| Audio | PipeWire (`wpctl`), else PulseAudio (`pactl`) | output/input device, volume, mute, test tone |
+| Display | `wlr-randr` (wlroots), else `xrandr` | screen and resolution; the new mode is on trial for 15 s and reverts unless confirmed |
+
+Wi-Fi passwords are typed on an on-screen keyboard (gamepad) or the physical keyboard. In lists:
+A activates, ←/→ changes a value, X forgets/removes, Select refreshes/scans.
+The service calls run one at a time on a worker thread; the UI never blocks.
+
+## Development
+
+```
+cargo test                  # unit tests
+scripts/clippy.sh           # clippy with -D warnings (uses rustup's rustc; see the script)
+cargo test -p retrolaunch-platform -- --ignored --nocapture   # read-only look at the real system
+```
+
+`RL_SCRIPT` also accepts `wait=SECONDS` for slow steps (e.g. a Wi-Fi scan).

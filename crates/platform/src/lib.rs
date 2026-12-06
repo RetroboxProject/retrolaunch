@@ -3,6 +3,8 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+pub mod services;
+#[cfg(target_os = "linux")]
 pub use linux::LinuxPlatform as CurrentPlatform;
 
 // Android: pending (paths via JNI/android-activity, settings intents).

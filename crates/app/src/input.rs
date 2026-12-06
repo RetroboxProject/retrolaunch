@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 const REPEAT_DELAY: Duration = Duration::from_millis(380);
 const REPEAT_RATE: Duration = Duration::from_millis(85);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Input {
     Button(Button),
     /// Left click in window coordinates (SDL points, not physical pixels).
@@ -31,6 +31,10 @@ pub enum Input {
     /// A button was pressed on a joystick (SDL instance id) that has no
     /// configuration. Never produced by the keyboard.
     Unconfigured(u32),
+    /// Text typed on the physical keyboard (only while a text field is open).
+    Text(String),
+    /// Backspace pressed while a text field is open.
+    Backspace,
     Quit,
 }
 
@@ -77,6 +81,8 @@ pub struct Pads {
     saved_order: Vec<String>,
     /// While `true` (a mapping screen is open) devices only emit raw events.
     pub capture: bool,
+    /// While `true` (a text field is open) the keyboard types text instead of driving navigation.
+    pub text_mode: bool,
 }
 
 fn repeats(b: Button) -> bool {
@@ -125,6 +131,7 @@ impl Pads {
             dismissed: HashSet::new(),
             saved_order: Vec::new(),
             capture: false,
+            text_mode: false,
         };
         for i in 0..s.joy.num_joysticks().unwrap_or(0) {
             s.add(i);
@@ -336,10 +343,23 @@ impl Pads {
                 if *k == Keycode::F11 {
                     return out.push(Input::ToggleFullscreen);
                 }
-                if let (false, Some(b)) = (self.capture, self.keymap.get(&id)) {
+                if self.text_mode {
+                    // Printable keys arrive as text; only navigation stays mapped.
+                    match *k {
+                        Keycode::Up => out.push(Input::Button(Button::Up)),
+                        Keycode::Down => out.push(Input::Button(Button::Down)),
+                        Keycode::Left => out.push(Input::Button(Button::Left)),
+                        Keycode::Right => out.push(Input::Button(Button::Right)),
+                        Keycode::Return | Keycode::KpEnter => out.push(Input::Button(Button::Start)),
+                        Keycode::Escape => out.push(Input::Button(Button::B)),
+                        Keycode::Backspace => out.push(Input::Backspace),
+                        _ => {}
+                    }
+                } else if let (false, Some(b)) = (self.capture, self.keymap.get(&id)) {
                     out.push(Input::Button(*b));
                 }
             }
+            Event::TextInput { text, .. } if self.text_mode => out.push(Input::Text(text.clone())),
             Event::KeyUp { keycode: Some(k), .. } => {
                 out.push(Input::Raw(RawEvent { device: DeviceId::Keyboard, kind: BindKind::Key, id: i64::from(k.into_i32()), value: 0 }));
             }

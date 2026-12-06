@@ -50,5 +50,5 @@ pub fn spawn(name: String, spec: LaunchSpec, log: std::path::PathBuf) -> Running
 fn last_error(log: &std::path::Path) -> Option<String> {
     let text = std::fs::read_to_string(log).ok()?;
     let line = text.lines().rev().find(|l| l.starts_with("[ERR"))?;
-    line.split_once("] ").map(|(_, rest)| rest.splitn(2, ' ').nth(1).unwrap_or(rest).to_string())
+    line.split_once("] ").map(|(_, rest)| rest.split_once(' ').map_or(rest, |x| x.1).to_string())
 }

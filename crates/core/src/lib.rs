@@ -19,7 +19,10 @@ pub mod platform;
 pub mod players;
 pub mod retrobox;
 pub mod scanner;
+pub mod services;
+pub mod settings;
 pub mod systems;
+pub mod vkeyboard;
 
 pub use config::{Config, ViewStyle};
 pub use gamelist::GameEntry;

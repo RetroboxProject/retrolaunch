@@ -6,6 +6,7 @@ mod games;
 mod menu;
 pub mod overlay;
 pub mod players;
+mod settings;
 mod systems;
 
 use crate::geom::{pt, Rect};
@@ -21,6 +22,7 @@ pub struct View<'a> {
     pub config: &'a Config,
     pub power: &'a [PowerAction],
     pub retrobox: bool,
+    pub caps: retrolaunch_core::services::Capabilities,
     pub themes: &'a [ThemeEntry],
     pub pads: &'a [retrolaunch_core::nav::PadEntry],
     pub overlay: Option<&'a overlay::Overlay>,
@@ -106,11 +108,14 @@ impl Ui {
         self.top_bar(g, top, model, v, dt);
         self.dock(g, dock_area, model);
         self.help_bar(g, help_bar, model, v);
-        if !model.menus.is_empty() {
+        if !model.menus.is_empty() && model.settings.is_none() {
             self.menu(g, screen, model, v);
         }
         if model.players.is_some() {
             self.players(g, screen, model, v);
+        }
+        if let Some(s) = &model.settings {
+            self.settings_screen(g, screen, s);
         }
         if let Some(o) = v.overlay {
             self.overlay(g, screen, o);

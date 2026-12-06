@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 pub enum Step {
     Press(Button),
     Shot(String),
+    /// Pause for this many seconds (slow service calls).
+    Wait(f32),
     Quit,
 }
 
@@ -36,7 +38,9 @@ impl Script {
             .split(',')
             .filter_map(|t| {
                 let t = t.trim();
-                if let Some(p) = t.strip_prefix("shot=") {
+                if let Some(w) = t.strip_prefix("wait=") {
+                    w.parse().ok().map(Step::Wait)
+                } else if let Some(p) = t.strip_prefix("shot=") {
                     Some(Step::Shot(p.to_string()))
                 } else if t == "quit" {
                     Some(Step::Quit)
@@ -56,6 +60,10 @@ impl Script {
             Step::Press(b) => {
                 self.next_at = Instant::now() + Duration::from_millis(700);
                 Some(Out::Press(b))
+            }
+            Step::Wait(secs) => {
+                self.next_at = Instant::now() + Duration::from_secs_f32(secs);
+                None
             }
             Step::Shot(p) => {
                 self.next_at = Instant::now() + Duration::from_millis(400);

@@ -39,4 +39,9 @@ pub trait Platform {
     fn retrobox_available(&self) -> bool {
         false
     }
+    /// Network, Bluetooth, audio and display services this platform offers
+    /// (blocking; the app runs them on a worker thread). None by default.
+    fn services(&self) -> crate::services::Services {
+        crate::services::Services::default()
+    }
 }

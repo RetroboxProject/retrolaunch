@@ -11,6 +11,8 @@ use crate::dashboard::{self, TileKind};
 use crate::games::{self, GameSort};
 use crate::launch;
 use crate::scanner::sort_systems;
+use crate::services::{Capabilities, Reply, Request};
+use crate::settings::{self, Page};
 use crate::{Button, Config, PowerAction, SortKey, System, ViewStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +81,7 @@ pub enum MenuAction {
     ConfigurePad(u32),
     ConfigureKeyboard,
     OpenPlayers,
+    OpenSettings(Page),
     /// Cycle the emulator/core override (per game or per whole system).
     CycleEmulator { per_game: bool },
     Power(PowerAction),
@@ -130,6 +133,10 @@ pub enum Hit {
     MenuItem(usize),
     /// Card of a player slot on the Players screen.
     Player(usize),
+    /// Row of the open settings page.
+    Setting(usize),
+    /// Key `(row, col)` of the on-screen keyboard.
+    Key(usize, usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -145,6 +152,8 @@ pub enum Effect {
     SaveConfig,
     SaveFavorites,
     Toast(String),
+    /// Run a system service request on a worker thread; its reply goes to [`Model::service_reply`].
+    Service(Request),
 }
 
 /// Available theme (id for the config, display name).
@@ -179,6 +188,7 @@ pub struct MenuEnv<'a> {
     pub themes: &'a [ThemeEntry],
     pub systems: &'a [System],
     pub pads: &'a [PadEntry],
+    pub caps: Capabilities,
 }
 
 /// What the model needs from the outside on each press.
@@ -189,6 +199,7 @@ pub struct Ctx<'a> {
     pub retrobox_available: bool,
     pub themes: &'a [ThemeEntry],
     pub pads: &'a [PadEntry],
+    pub caps: Capabilities,
     /// Seed for "random game" (X).
     pub seed: u64,
 }
@@ -206,6 +217,8 @@ pub const PLAYER_COLS: usize = 4;
 
 pub struct Model {
     pub players: Option<PlayersView>,
+    /// Network / Bluetooth / audio / display page, when open.
+    pub settings: Option<settings::Screen>,
     pub tab: Tab,
     pub focus: Focus,
     pub tiles: Vec<TileKind>,
@@ -232,6 +245,7 @@ impl Default for Model {
             games: None,
             menus: vec![],
             players: None,
+            settings: None,
             grid_cols: 1,
             systems_cols: 0,
         }
@@ -263,7 +277,9 @@ impl Model {
 
     pub fn handle(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
-        if self.players.is_some() {
+        if self.settings.is_some() {
+            self.handle_settings(b, &mut fx);
+        } else if self.players.is_some() {
             self.handle_players(b, ctx, &mut fx);
         } else if !self.menus.is_empty() {
             self.handle_menu(b, ctx, &mut fx);
@@ -325,8 +341,61 @@ impl Model {
                 }
                 true
             }
+            Hit::Setting(i) => {
+                let fx = self.settings.as_mut().map(|s| s.pointer(i)).unwrap_or_default();
+                return self.settings_effects(fx);
+            }
+            Hit::Key(row, col) => {
+                let fx = self.settings.as_mut().map(|s| s.keyboard_pointer(row, col)).unwrap_or_default();
+                return self.settings_effects(fx);
+            }
         };
         if activate { self.handle(Button::A, ctx) } else { vec![] }
+    }
+
+    // ------------------------------------------------------------ settings
+
+    fn handle_settings(&mut self, b: Button, fx: &mut Vec<Effect>) {
+        let out = self.settings.as_mut().map(|s| s.handle(b)).unwrap_or_default();
+        fx.extend(self.settings_effects(out));
+    }
+
+    /// Converts the settings screen's effects, closing it when its last page is left.
+    fn settings_effects(&mut self, out: Vec<settings::Effect>) -> Vec<Effect> {
+        if self.settings.as_ref().is_some_and(settings::Screen::is_closed) {
+            self.settings = None;
+        }
+        out.into_iter()
+            .map(|e| match e {
+                settings::Effect::Request(r) => Effect::Service(r),
+                settings::Effect::Toast(t) => Effect::Toast(t),
+            })
+            .collect()
+    }
+
+    /// Feeds a finished service request back into the open settings page.
+    pub fn service_reply(&mut self, r: Reply) -> Vec<Effect> {
+        let out = self.settings.as_mut().map(|s| s.reply(r)).unwrap_or_default();
+        self.settings_effects(out)
+    }
+
+    /// Advances time-based state (the display trial countdown).
+    pub fn tick(&mut self, dt: f32) -> Vec<Effect> {
+        let out = self.settings.as_mut().map(|s| s.tick(dt)).unwrap_or_default();
+        self.settings_effects(out)
+    }
+
+    /// Typed text (physical keyboard) for the on-screen keyboard.
+    pub fn type_text(&mut self, text: &str) {
+        if let Some(s) = self.settings.as_mut() {
+            s.type_text(text);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if let Some(s) = self.settings.as_mut() {
+            s.backspace();
+        }
     }
 
     // ------------------------------------------------------------- players
@@ -387,11 +456,7 @@ impl Model {
                 }
             }
             Button::PageUp | Button::PageDown => self.tab = Tab::Gaming,
-            Button::A => {
-                if self.tiles.get(self.tile_cursor) == Some(&TileKind::Library) {
-                    self.tab = Tab::Gaming;
-                }
-            }
+            Button::A if self.tiles.get(self.tile_cursor) == Some(&TileKind::Library) => self.tab = Tab::Gaming,
             _ => {}
         }
     }
@@ -574,7 +639,11 @@ impl Model {
                         ToggleRetrobox,
                     ));
                 }
-                v.push(MenuItem::new("Network, Bluetooth, display, audio… (pending)", Nothing));
+                for (page, label) in [(Page::Network, "Network"), (Page::Bluetooth, "Bluetooth"), (Page::Audio, "Audio"), (Page::Display, "Display")] {
+                    if page.available(env.caps) {
+                        v.push(MenuItem::new(label, OpenSettings(page)));
+                    }
+                }
                 v
             }
             MenuKind::GameOptions => {
@@ -645,7 +714,7 @@ impl Model {
 
     fn handle_menu(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         let Some(top) = self.menus.last().copied() else { return };
-        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads };
+        let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
         let items = self.menu_items(top.kind, &env);
         let n = items.len().max(1);
         match b {
@@ -742,6 +811,11 @@ impl Model {
                 self.menus.clear();
                 fx.push(Effect::ConfigurePad(i));
             }
+            MenuAction::OpenSettings(page) => {
+                let (screen, out) = settings::Screen::open(page);
+                self.settings = Some(screen);
+                fx.extend(self.settings_effects(out));
+            }
             MenuAction::OpenPlayers => {
                 self.menus.clear();
                 self.players = Some(PlayersView::default());
@@ -789,7 +863,7 @@ mod tests {
         fn press(&mut self, bs: &[Button]) -> Vec<Effect> {
             let mut all = vec![];
             for &b in bs {
-                let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], pads: &[], seed: 1 };
+                let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &self.power, retrobox_available: false, themes: &[], pads: &[], caps: Capabilities::default(), seed: 1 };
                 all.extend(self.model.handle(b, &mut ctx));
             }
             all
@@ -933,7 +1007,7 @@ mod tests {
         let mut f = Fx::new();
         let themes = vec![ThemeEntry { id: "light".into(), name: "Light".into() }, ThemeEntry { id: "dark".into(), name: "Dark".into() }];
         f.config.theme = "dark".into();
-        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &themes, pads: &[], seed: 0 };
+        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &themes, pads: &[], caps: Capabilities::default(), seed: 0 };
         f.model.handle(Button::Start, &mut ctx);
         f.model.handle(Button::A, &mut ctx); // Ajustes
         let fx = f.model.handle(Button::A, &mut ctx); // Tema
@@ -945,7 +1019,7 @@ mod tests {
     fn mouse_select_then_activate() {
         let mut f = Fx::new();
         f.press(&[PageDown]);
-        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &[], pads: &[], seed: 0 };
+        let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &f.power, retrobox_available: false, themes: &[], pads: &[], caps: Capabilities::default(), seed: 0 };
         assert!(f.model.pointer(Hit::System(1), &mut ctx).is_empty());
         assert!(f.model.games.is_none());
         f.model.pointer(Hit::System(1), &mut ctx);
@@ -965,7 +1039,7 @@ mod players_tests {
         let (mut systems, mut config, p) = (Vec::new(), Config::default(), pads(n));
         let mut all = Vec::new();
         for b in buttons {
-            let mut ctx = Ctx { systems: &mut systems, config: &mut config, power: &[], retrobox_available: false, themes: &[], pads: &p, seed: 0 };
+            let mut ctx = Ctx { systems: &mut systems, config: &mut config, power: &[], retrobox_available: false, themes: &[], pads: &p, caps: Capabilities::default(), seed: 0 };
             all.extend(model.handle(*b, &mut ctx));
         }
         all

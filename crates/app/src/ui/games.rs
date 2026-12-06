@@ -47,6 +47,7 @@ impl Ui {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // draw helper: layout, data and animation inputs
     fn list_card(&mut self, g: &mut Gfx, card: Rect, sys: &System, order: &[usize], cursor: usize, title: &str, dt: f32) {
         let (k, c) = (self.k, self.theme.colors.clone());
         self.card(g, card, self.theme.metrics.radius_card * k, c.surface);
@@ -133,6 +134,7 @@ impl Ui {
         }
     }
 
+    #[allow(clippy::too_many_arguments)] // draw helper: layout, data and animation inputs
     fn games_grid(&mut self, g: &mut Gfx, area: Rect, model: &mut Model, sys: &System, order: &[usize], cursor: usize, dt: f32) {
         let (k, c) = (self.k, self.theme.colors.clone());
         let gap = self.theme.metrics.gap * k;

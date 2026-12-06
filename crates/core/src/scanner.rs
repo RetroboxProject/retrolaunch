@@ -84,7 +84,7 @@ fn is_rom(path: &Path, def: Option<&SystemInfo>) -> bool {
         return false;
     };
     match def {
-        Some(d) => matches!(ext.as_str(), "zip" | "7z") || d.extensions.iter().any(|e| *e == ext),
+        Some(d) => matches!(ext.as_str(), "zip" | "7z") || d.extensions.contains(&ext),
         None => !NON_ROM_EXT.contains(&ext.as_str()),
     }
 }

@@ -18,7 +18,8 @@ use retrolaunch_core::{scan_roms, Button, Config, SortKey, System};
 use std::sync::Arc;
 use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
-use std::sync::mpsc::{channel, Receiver};
+use retrolaunch_core::services::{Capabilities, Reply, Request};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const FONT_REGULAR: &[u8] = include_bytes!("../assets/fonts/NotoSans-Medium.ttf");
@@ -61,6 +62,12 @@ struct State {
     swaps: Vec<(usize, usize)>,
     /// Pad whose HOTKEY was pressed on the Players screen, and when.
     identify: Option<(u32, Instant)>,
+    /// Settings services (network, Bluetooth, audio, display) run on one worker
+    /// thread, which also detects them at startup.
+    caps: Capabilities,
+    caps_rx: Option<Receiver<Capabilities>>,
+    req_tx: Sender<Request>,
+    reply_rx: Receiver<Reply>,
 }
 
 /// Writes `es_input.cfg` atomically, keeping a one-time backup of the original.
@@ -226,6 +233,20 @@ impl State {
         self.model.reset_after_rescan();
     }
 
+    /// Collects what the service worker has produced since the last frame.
+    fn poll_services(&mut self) {
+        if let Some(rx) = &self.caps_rx {
+            if let Ok(c) = rx.try_recv() {
+                self.caps = c;
+                self.caps_rx = None;
+            }
+        }
+        while let Ok(reply) = self.reply_rx.try_recv() {
+            let fx = self.model.service_reply(reply);
+            self.apply(fx);
+        }
+    }
+
     fn toast(&mut self, t: impl Into<String>) {
         self.toast = Some((t.into(), Instant::now()));
     }
@@ -234,7 +255,7 @@ impl State {
         let power = self.platform.power_actions();
         let active = self.retrobox_active();
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, seed };
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, caps: self.caps, seed };
         let fx = self.model.handle(b, &mut ctx);
         self.apply(fx);
     }
@@ -242,7 +263,7 @@ impl State {
     fn click(&mut self, hit: retrolaunch_core::nav::Hit) {
         let power = self.platform.power_actions();
         let active = self.retrobox_active();
-        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, seed: 0 };
+        let mut ctx = Ctx { systems: &mut self.systems, config: &mut self.config, power: &power, retrobox_available: active, themes: &self.theme_list, pads: &self.pad_entries, caps: self.caps, seed: 0 };
         let fx = self.model.pointer(hit, &mut ctx);
         self.apply(fx);
     }
@@ -270,6 +291,10 @@ impl State {
                     let _ = favorites::save(&self.favorites_path, &favorites::collect(&self.systems));
                 }
                 Effect::Toast(t) => self.toast(t),
+                Effect::Service(r) => {
+                    // The worker lives as long as the app; a closed channel only happens on exit.
+                    let _ = self.req_tx.send(r);
+                }
             }
         }
     }
@@ -357,6 +382,22 @@ pub fn run() -> Result<(), String> {
     pads.set_player_order(config.player_order.clone());
     let mut events = sdl.event_pump()?;
 
+    let (req_tx, req_rx) = channel::<Request>();
+    let (reply_tx, reply_rx) = channel::<Reply>();
+    let (caps_tx, caps_rx) = channel::<Capabilities>();
+    std::thread::spawn(move || {
+        let services = CurrentPlatform.services();
+        if caps_tx.send(services.capabilities()).is_err() {
+            return;
+        }
+        // Requests run one at a time, in order, so replies never overtake each other.
+        for req in req_rx {
+            if reply_tx.send(services.execute(req)).is_err() {
+                break;
+            }
+        }
+    });
+
     let mut st = State {
         favorites_path: dirs.data.join("favorites.txt"),
         platform,
@@ -385,6 +426,10 @@ pub fn run() -> Result<(), String> {
         want_config: None,
         swaps: Vec::new(),
         identify: None,
+        caps: Capabilities::default(),
+        caps_rx: Some(caps_rx),
+        req_tx,
+        reply_rx,
     };
     if let Some(e) = err {
         st.toast(e);
@@ -412,6 +457,8 @@ pub fn run() -> Result<(), String> {
         }
         st.poll_scan();
         st.poll_running();
+        st.poll_services();
+        pads.text_mode = st.model.settings.as_ref().is_some_and(retrolaunch_core::settings::Screen::wants_text);
         st.pad_infos = pads.pad_infos();
         st.pad_entries = pads
             .summaries()
@@ -473,6 +520,8 @@ pub fn run() -> Result<(), String> {
                         }
                     }
                 }
+                Input::Text(t) if st.focused => st.model.type_text(&t),
+                Input::Backspace if st.focused => st.model.backspace(),
                 Input::Quit => break 'main,
                 Input::ToggleFullscreen => {
                     use sdl2::video::FullscreenType;
@@ -540,6 +589,8 @@ pub fn run() -> Result<(), String> {
         let dt = (now - last).as_secs_f32().min(0.1);
         last = now;
         st.tick_overlay(dt, &mut pads);
+        let fx = st.model.tick(dt);
+        st.apply(fx);
         gfx.begin_frame();
         let power = st.platform.power_actions();
         let pad_activity = pads.activity();
@@ -549,6 +600,7 @@ pub fn run() -> Result<(), String> {
             config: &st.config,
             power: &power,
             retrobox: st.retrobox_active(),
+            caps: st.caps,
             themes: &st.theme_list,
             loading,
             error: st.scan_error.as_deref(),

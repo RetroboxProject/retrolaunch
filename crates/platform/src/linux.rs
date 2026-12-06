@@ -1,5 +1,8 @@
 use retrolaunch_core::platform::{AppDirs, Platform, PowerAction};
+use crate::services::SystemRunner;
+use retrolaunch_core::services::Services;
 use std::io;
+use std::sync::Arc;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -44,6 +47,10 @@ impl Platform for LinuxPlatform {
 
     fn retrobox_available(&self) -> bool {
         retrolaunch_core::retrobox::Install::discover().is_some()
+    }
+
+    fn services(&self) -> Services {
+        crate::services::detect(Arc::new(SystemRunner), self.dirs().cache)
     }
 }
 

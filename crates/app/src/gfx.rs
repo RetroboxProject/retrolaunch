@@ -91,7 +91,7 @@ fn sdl_color(c: Color) -> SColor {
 
 fn rrect_path(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<sk::Path> {
     let r = r.min(w / 2.0).min(h / 2.0).max(0.0);
-    let k = 0.552_284_75 * r;
+    let k = 0.552_284_8 * r;
     let mut pb = sk::PathBuilder::new();
     pb.move_to(x + r, y);
     pb.line_to(x + w - r, y);
@@ -129,8 +129,8 @@ fn box_blur_alpha(buf: &mut [u8], w: usize, h: usize, radius: usize) {
             let row = &buf[y * w..(y + 1) * w];
             let mut sum: u32 = 0;
             let win = 2 * radius + 1;
-            for i in 0..=radius.min(w - 1) {
-                sum += row[i] as u32;
+            for &v in &row[..=radius.min(w - 1)] {
+                sum += v as u32;
             }
             for x in 0..w {
                 tmp[y * w + x] = (sum / win as u32) as u8;
@@ -418,6 +418,7 @@ impl Gfx {
     }
 
     /// Anchored text: `ax`/`ay` in 0..1 (0 = left/top, .5 = center, 1 = right/bottom).
+    #[allow(clippy::too_many_arguments)] // text, style and anchor are all independent drawing inputs
     pub fn text_anchored(&mut self, s: &str, font: FontId, px: f32, color: Color, at: Pt, ax: f32, ay: f32) -> Rect {
         let w = self.text_width(s, font, px);
         let h = self.line_height(font, px);
@@ -744,8 +745,7 @@ impl Gfx {
         let (w, h) = self.size();
         let mut pm = sk::Pixmap::new(w.max(1), h.max(1)).unwrap();
         let c = |c: Color| sk::Color::from_rgba8(c.r, c.g, c.b, c.a);
-        let mut paint = sk::Paint::default();
-        paint.shader = sk::LinearGradient::new(
+        let shader = sk::LinearGradient::new(
             sk::Point::from_xy(0.0, 0.0),
             sk::Point::from_xy(0.0, h as f32),
             vec![sk::GradientStop::new(0.0, c(top)), sk::GradientStop::new(1.0, c(bottom))],
@@ -753,6 +753,7 @@ impl Gfx {
             sk::Transform::identity(),
         )
         .unwrap_or(sk::Shader::SolidColor(c(top)));
+        let paint = sk::Paint { shader, ..sk::Paint::default() };
         if let Some(r) = sk::Rect::from_xywh(0.0, 0.0, w as f32, h as f32) {
             pm.fill_rect(r, &paint, sk::Transform::identity(), None);
         }
