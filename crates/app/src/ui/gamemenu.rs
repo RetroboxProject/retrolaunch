@@ -34,6 +34,7 @@ impl Ui {
         let w = (screen.w * 0.34).clamp(340.0 * k, 560.0 * k).min(screen.w);
         let panel = Rect::new(screen.right() - w, screen.y, w, screen.h);
         g.fill_rrect(panel, 0.0, Color { a: 255, ..c.surface });
+        self.hits.push((panel, Hit::Panel));
         let head = Rect::new(panel.x + 20.0 * k, panel.y + 14.0 * k, panel.w - 40.0 * k, 44.0 * k);
         g.text_fit(&menu.title, FontId::Bold, 22.0 * k, c.text, head, 0.5);
         g.line(pt(panel.x, head.bottom() + 8.0 * k), pt(panel.right(), head.bottom() + 8.0 * k), 1.0 * k, c.text_dim.with_alpha_mul(0.35));

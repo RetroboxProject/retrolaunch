@@ -33,7 +33,7 @@ impl Ui {
         let text_h = lines.len().max(1) as f32 * 30.0 * k;
         let h = (70.0 * k + text_h + 100.0 * k).max(230.0 * k);
         let panel = Rect::from_center(screen.center(), (640.0 * k).min(screen.w - 40.0 * k), h.min(screen.h - 30.0 * k));
-        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         let icon = 54.0 * k;
         self.msg_icon(g, b.icon, pt(panel.x + 24.0 * k + icon / 2.0, panel.y + 24.0 * k + icon / 2.0), icon);
         let tx = panel.x + 24.0 * k + icon + 20.0 * k;
@@ -61,7 +61,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, Color::rgba(0, 0, 0, 150));
         let panel = Rect::from_center(screen.center(), (560.0 * k).min(screen.w - 40.0 * k), 170.0 * k);
-        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         g.text_anchored("LAUNCHING GAME", FontId::Bold, 15.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
         g.text_fit(name, FontId::Bold, 24.0 * k, c.text, Rect::new(panel.x + 24.0 * k, panel.y + 56.0 * k, panel.w - 48.0 * k, 40.0 * k), 0.5);
         // A bar sliding back and forth: the launch has no measurable progress.

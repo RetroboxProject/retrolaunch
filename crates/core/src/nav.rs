@@ -247,6 +247,8 @@ pub enum Hit {
     /// Position in `GamesView::order`.
     Game(usize),
     Dock(usize),
+    /// The body of an open modal: clicks on it do nothing (only clicks outside dismiss).
+    Panel,
     MenuItem(usize),
     /// Card of a player slot on the Players screen.
     Player(usize),
@@ -707,6 +709,7 @@ impl Model {
                 }
                 true
             }
+            Hit::Panel => return vec![],
             Hit::Dismiss => {
                 if self.menus.len() == 1 && self.menus[0].kind == MenuKind::Main {
                     self.menus.clear();
@@ -2179,6 +2182,14 @@ mod tests {
         assert_eq!(f.model.menus.len(), 1, "back to the parent menu");
         f.click(Hit::Dismiss);
         assert!(f.model.menus.is_empty(), "the first level closes");
+    }
+
+    #[test]
+    fn clicking_the_menu_body_does_nothing() {
+        let mut f = Fx::new();
+        f.press(&[Start, Down, Down, A]);
+        f.click(Hit::Panel);
+        assert_eq!(f.model.menus.len(), 2);
     }
 
     #[test]

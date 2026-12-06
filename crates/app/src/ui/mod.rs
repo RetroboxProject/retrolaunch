@@ -114,6 +114,12 @@ impl Ui {
         g.fill_rrect(r, radius, color);
     }
 
+    /// A modal's main card: it also takes the clicks that land on it, so only clicks outside dismiss.
+    pub(crate) fn panel(&mut self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
+        self.card(g, r, radius, color);
+        self.hits.push((r, Hit::Panel));
+    }
+
     pub fn draw(&mut self, g: &mut Gfx, model: &mut Model, v: &View, dt: f32) {
         let (w, h) = g.size();
         self.k = (h as f32 / 720.0).clamp(0.6, 3.0);
@@ -227,10 +233,7 @@ impl Ui {
             || model.game_ask.is_some();
         self.modal_from = modal.then_some(self.hits.len());
         self.backdrop_closes = modal
-            && model.msgbox.is_none()
             && model.prompt.is_none()
-            && model.game_ask.is_none()
-            && model.settings.is_none()
             && model.features.as_ref().is_none_or(|f| f.edit.is_none());
         if !model.menus.is_empty() && model.settings.is_none() {
             self.menu(g, screen, model, v);

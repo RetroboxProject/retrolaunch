@@ -1,5 +1,5 @@
 use super::widgets::{Focus, Item, Items};
-use super::{Footer, Ui, View};
+use super::{Ui, View};
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx};
 use retrolaunch_core::apps::AppEntry;
@@ -22,16 +22,16 @@ impl Ui {
         let top = m * 0.7 + 46.0 * k + 14.0 * k;
         // The page is its own screen, like a gamelist: the dashboard does not show through (the top bar stays).
         g.clip(Some(Rect::new(0.0, top - 6.0 * k, screen.w, screen.h - top + 6.0 * k - 36.0 * k)));
+        self.hits.push((screen, Hit::Panel));
         g.draw_background();
         g.clip(None);
-        let area = Rect::new(m, top, screen.w - 2.0 * m, (screen.h - top - super::card::FOOTER_H * k - 24.0 * k).max(120.0 * k));
+        let area = Rect::new(m, top, screen.w - 2.0 * m, (screen.h - top - 52.0 * k).max(120.0 * k));
         let grid = v.config.apps_view == AppsStyle::Grid;
         let cursor = view.cursor.min(v.apps.len().saturating_sub(1));
         let title = format!("Applications   {} / {}   ·   {}", if v.apps.is_empty() { 0 } else { cursor + 1 }, v.apps.len(), if grid { "Grid" } else { "List" });
         let get = |i: usize| app_item(&v.apps[i]);
         let items = Items { len: v.apps.len(), icons: true, get: &get };
         let focus = if view.ask.is_none() { cursor } else { usize::MAX };
-        let footer_on;
         if grid {
             let head = Rect::new(area.x, area.y, g.text_width(&title, FontId::Bold, 15.0 * k) + 36.0 * k, 36.0 * k);
             self.card(g, head, head.h / 2.0, c.surface);
@@ -42,7 +42,6 @@ impl Ui {
             let mut scroll = self.apps_grid_scroll;
             self.item_grid(g, body, &items, cols, Focus { cursor: focus, scroll: &mut scroll, dt }, Hit::App);
             self.apps_grid_scroll = scroll;
-            footer_on = area;
         } else {
             model.apps_cols = 1;
             let card = Rect::from_center(area.center(), (780.0 * k).min(area.w), area.h);
@@ -53,13 +52,10 @@ impl Ui {
             let mut scroll = self.apps_list_scroll;
             self.item_list(g, rows, &items, Focus { cursor: focus, scroll: &mut scroll, dt }, Hit::App);
             self.apps_list_scroll = scroll;
-            footer_on = card;
         }
         if v.apps.is_empty() {
             g.text_anchored("No applications found", FontId::Bold, 22.0 * k, c.text_dim, area.center(), 0.5, 0.5);
         }
-        let labels = std::mem::replace(&mut self.footer_labels, vec![("Back", Footer::Back)]);
-        self.footer(g, footer_on, &labels);
         if let Some(ask) = &view.ask {
             let target = v.apps.get(ask.target).map_or("", |a| a.name.as_str());
             self.replace_dialog(g, screen, &ask.running, target);
@@ -70,7 +66,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, Color::rgba(0, 0, 0, 120));
         let panel = Rect::from_center(screen.center(), (560.0 * k).min(screen.w - 40.0 * k), 200.0 * k);
-        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         g.text_fit(&format!("Close {running}?"), FontId::Bold, 22.0 * k, c.text, Rect::new(panel.x + 24.0 * k, panel.y + 26.0 * k, panel.w - 48.0 * k, 36.0 * k), 0.5);
         g.text_fit(&format!("to open {target}"), FontId::Regular, 17.0 * k, c.text_dim, Rect::new(panel.x + 24.0 * k, panel.y + 66.0 * k, panel.w - 48.0 * k, 30.0 * k), 0.5);
         for (i, (label, yes)) in [("Close and open", true), ("Cancel", false)].into_iter().enumerate() {

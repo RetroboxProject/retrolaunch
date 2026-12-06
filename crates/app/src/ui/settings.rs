@@ -31,7 +31,7 @@ impl Ui {
         let foot = 52.0 * k;
         let area = Rect::new(screen.x, screen.y, screen.w, screen.h - super::card::FOOTER_H * k);
         let panel = Rect::from_center(area.center(), w, head + row_h * shown as f32 + foot);
-        self.card(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
+        self.panel(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
         g.text_anchored(s.title(), FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
         if let Some(b) = s.busy() {
             g.text_anchored(b, FontId::Regular, 14.0 * k, c.text_dim, pt(panel.right() - 22.0 * k, panel.y + 34.0 * k), 1.0, 0.5);
@@ -232,7 +232,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, Color::rgba(0, 0, 0, 120));
         let panel = Rect::from_center(screen.center(), (520.0 * k).min(screen.w - 40.0 * k), 170.0 * k);
-        self.card(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
+        self.panel(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
         g.text_anchored(title, FontId::Bold, 21.0 * k, c.text, pt(panel.center().x, panel.y + 42.0 * k), 0.5, 0.5);
         g.text_fit(body, FontId::Regular, 18.0 * k, c.text_dim, Rect::new(panel.x + 24.0 * k, panel.y + 66.0 * k, panel.w - 48.0 * k, 40.0 * k), 0.5);
     }
@@ -253,7 +253,7 @@ impl Ui {
         let field_h = (lines.len() as f32 * lh + 20.0 * k).max(48.0 * k).min((max_total - rest).max(48.0 * k));
         let h = rest + field_h;
         let panel = Rect::from_center(screen.center(), w, h.min(screen.h - 20.0 * k));
-        self.card(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
+        self.panel(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
         g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 32.0 * k), 0.5, 0.5);
         let field = Rect::new(panel.x + 24.0 * k, panel.y + 54.0 * k, panel.w - 48.0 * k, field_h);
         g.fill_rrect(field, 12.0 * k, c.text_dim.with_alpha_mul(0.14));

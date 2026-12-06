@@ -21,7 +21,7 @@ impl Ui {
         let w = grid_w + 56.0 * k;
         let area = Rect::new(screen.x, screen.y, screen.w, screen.h - super::card::FOOTER_H * k);
         let panel = Rect::from_center(area.center(), w, h);
-        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         g.text_anchored(title, FontId::Bold, 17.0 * k, c.text_dim, pt(panel.center().x, panel.y + 28.0 * k), 0.5, 0.5);
         // Heading: arrows page, the title zooms out.
         let bar = Rect::new(panel.x + 28.0 * k, panel.y + 52.0 * k, grid_w, 44.0 * k);

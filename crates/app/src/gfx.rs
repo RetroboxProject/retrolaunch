@@ -936,8 +936,7 @@ impl Gfx {
             self.in_flight += 1;
             let tx = self.tx.clone();
             std::thread::spawn(move || {
-                let rgba = image::open(&key.0).ok().map(|img| {
-                    let mut img = img.to_rgba8();
+                let rgba = open_image(&key.0).map(|mut img| {
                     let (w, h) = img.dimensions();
                     let max = 640.0 / w.max(h) as f32;
                     if max < 1.0 {
@@ -1104,4 +1103,15 @@ fn round_corners(data: &mut [u8], w: u32, h: u32, r: f32) {
             }
         }
     }
+}
+
+/// Decodes an image file; SVG (app icons mostly) is rasterized at 256 px on its long side.
+fn open_image(path: &Path) -> Option<image::RgbaImage> {
+    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
+        let svg = nsvg::parse_file(path, nsvg::Units::Pixel, 96.0).ok()?;
+        let side = svg.width().max(svg.height()).max(1.0);
+        let (w, h, raw) = svg.rasterize_to_raw_rgba(256.0 / side).ok()?;
+        return image::RgbaImage::from_raw(w, h, raw);
+    }
+    image::open(path).ok().map(|i| i.to_rgba8())
 }

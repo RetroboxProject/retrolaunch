@@ -132,16 +132,18 @@ impl Ui {
         // Height of each row, headings included, and the scroll that keeps the cursor in view.
         let heights: Vec<f32> = items.iter().map(|it| row_h + if it.section.is_some() { sec_h } else { 0.0 }).collect();
         let total: f32 = heights.iter().sum();
-        let avail = (screen.h - 40.0 * k - super::card::FOOTER_H * k - head - foot).max(row_h);
+        let avail = (screen.h - 40.0 * k - if model.menus.len() == 1 && top.kind == MenuKind::Main { 0.0 } else { super::card::FOOTER_H * k } - head - foot).max(row_h);
         let h = head + total.min(avail) + foot;
         let before: f32 = heights.iter().take(top.cursor).sum();
         let cur_h = heights.get(top.cursor).copied().unwrap_or(row_h);
         let scroll = (before + cur_h - avail).max(0.0).min((total - avail).max(0.0));
-        let panel = Rect::from_center(Rect::new(screen.x, screen.y, screen.w, screen.h - super::card::FOOTER_H * k).center(), w, h);
-        self.card(g, panel, self.theme.metrics.radius_card * k, c.surface);
+        // Centred on the screen; with a button row under it, the pair is centred.
+        let first_level = model.menus.len() == 1 && top.kind == MenuKind::Main;
+        let room = if first_level { 0.0 } else { super::card::FOOTER_H * k };
+        let panel = Rect::from_center(Rect::new(screen.x, screen.y, screen.w, screen.h - room).center(), w, h);
+        self.panel(g, panel, self.theme.metrics.radius_card * k, c.surface);
         let back = if matches!(top.kind, MenuKind::Choice(_)) { "Cancel" } else { "Back" };
         // The Start menu itself has no Back button: Start, B or a click outside close it.
-        let first_level = model.menus.len() == 1 && top.kind == MenuKind::Main;
         if !first_level {
             self.footer(g, panel, &[(back, super::Footer::Back)]);
         }

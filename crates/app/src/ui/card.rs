@@ -141,12 +141,17 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         let (bw, gap) = (170.0 * k, 14.0 * k);
         let n = buttons.len() as f32;
+        // The buttons belong to the card: it grows to hold them.
+        let radius = self.theme.metrics.radius_card * k;
+        let ext = Rect::new(panel.x, panel.bottom() - 2.0 * radius, panel.w, 2.0 * radius + FOOTER_H * k - 4.0 * k);
+        g.fill_rrect(ext, radius, Color { a: 255, ..c.surface });
+        self.hits.push((Rect::new(panel.x, panel.y, panel.w, panel.h + FOOTER_H * k - 4.0 * k), Hit::Panel));
         let mut x = panel.center().x - (n * bw + (n - 1.0) * gap) / 2.0;
         for (label, which) in buttons {
             let r = Rect::new(x, panel.bottom() + 12.0 * k, bw, 40.0 * k);
             x += bw + gap;
             let primary = *which == Footer::Accept;
-            g.fill_rrect(r, r.h / 2.0, if primary { c.accent } else { Color { a: 255, ..c.surface } });
+            g.fill_rrect(r, r.h / 2.0, if primary { c.accent } else { c.text_dim.with_alpha_mul(0.18) });
             g.text_fit(label, FontId::Bold, 17.0 * k, if primary { c.accent_text } else { c.text }, r.shrink_xy(10.0 * k, 0.0), 0.5);
             self.hits.push((r, Hit::Footer(*which)));
         }
@@ -163,7 +168,7 @@ impl Ui {
         let h = 70.0 * k + shown as f32 * row_h + 16.0 * k;
         let area = Rect::new(screen.x, screen.y, screen.w, screen.h - FOOTER_H * k);
         let panel = Rect::from_center(area.center(), (560.0 * k).min(screen.w - 40.0 * k), h);
-        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
         for (n, i) in (first..first + shown).enumerate() {
             let r = Rect::new(panel.x + 14.0 * k, panel.y + 66.0 * k + n as f32 * row_h, panel.w - 28.0 * k, row_h - 4.0 * k);
@@ -183,7 +188,7 @@ impl Ui {
         let room = FOOTER_H * k;
         let area = Rect::new(screen.x, screen.y, screen.w, screen.h - room);
         let panel = Rect::from_center(area.center(), w.min(screen.w - 40.0 * k), h.min(area.h - 30.0 * k));
-        self.card(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         let labels = std::mem::replace(&mut self.footer_labels, vec![("Back", Footer::Back)]);
         self.footer(g, panel, &labels);
         g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
