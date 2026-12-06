@@ -23,13 +23,16 @@ pub mod layers;
 pub mod mapper;
 pub mod nav;
 pub mod platform;
+pub mod plays;
 pub mod players;
 pub mod retrobox;
 pub mod scanner;
 pub mod services;
-pub mod settings_file;
+pub mod game_settings;
+pub mod ini;
 pub mod settings;
 pub mod status;
+pub mod sysconfig;
 pub mod systems;
 pub mod vkeyboard;
 

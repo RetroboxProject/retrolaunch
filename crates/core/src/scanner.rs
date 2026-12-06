@@ -17,6 +17,22 @@ pub struct Game {
     pub favorite: bool,
     /// `gamelist.xml` metadata, if any.
     pub meta: Option<GameEntry>,
+    /// The real system of a game listed in a group or collection (`None` in its own system).
+    pub origin: Option<Arc<Origin>>,
+}
+
+/// The real system a game belongs to when it is listed somewhere else.
+#[derive(Debug, Clone)]
+pub struct Origin {
+    pub id: String,
+    pub def: Option<Arc<SystemInfo>>,
+}
+
+/// Identity of the system a game launches with.
+#[derive(Debug, Clone, Copy)]
+pub struct Owner<'a> {
+    pub id: &'a str,
+    pub def: Option<&'a Arc<SystemInfo>>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +45,16 @@ pub struct System {
     pub games: Vec<Game>,
     /// A virtual system (custom list or console group) whose games belong to real systems.
     pub collection: bool,
+}
+
+impl System {
+    /// The system `game` really belongs to: its own origin inside groups and collections.
+    pub fn owner<'a>(&'a self, game: &'a Game) -> Owner<'a> {
+        match &game.origin {
+            Some(o) => Owner { id: &o.id, def: o.def.as_ref() },
+            None => Owner { id: &self.id, def: self.def.as_ref() },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,7 +206,7 @@ pub fn scan_system(path: &Path, catalog: &SystemCatalog) -> Option<System> {
             let thumbnail = media(entry.as_ref().and_then(|e| e.thumbnail.as_ref()), &["thumb", "image"]);
             let marquee = media(entry.as_ref().and_then(|e| e.marquee.as_ref()), &["marquee"]);
             let favorite = entry.as_ref().is_some_and(|e| e.favorite);
-            Some(Game { name, path: file, image, thumbnail, marquee, favorite, meta: entry })
+            Some(Game { name, path: file, image, thumbnail, marquee, favorite, meta: entry, origin: None })
         })
         .collect();
     games.sort_by_key(|g| g.name.to_lowercase());

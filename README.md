@@ -95,19 +95,53 @@ forward (matched through `StartupWMClass`, the desktop id or the program name); 
 different one while another is open offers to close it first. Without either tool the launcher just
 avoids starting the same app twice.
 
-## Layered configuration
+## Configuration files
 
-Every text config file can be extended with a drop-in folder next to it, read
-after the main file in sorted order (later files win key by key):
+| File (config dir) | Holds | Drop-ins |
+|---|---|---|
+| `config.toml` | launcher-wide options (theme, ROMs folder, `[paths]`…) | `config.toml.d/*.toml` |
+| `systems.ini` | per-system and per-console settings, groups, collections | `systems.ini.d/*.ini` |
+| `game_settings.ini` | feature values: shaders, decorations… per scope | `game_settings.ini.d/*.ini` |
+| `es_input.cfg` | controllers | `es_input.cfg.d/*.cfg` (read-only) |
+| `retrobox.ini` (Retrobox's) | | `retrobox.ini.d/*.ini` |
 
-| File | Drop-ins |
-|---|---|
-| `config.toml` | `config.toml.d/*.toml` |
-| `es_input.cfg` | `es_input.cfg.d/*.cfg` (read-only: the launcher never rewrites them) |
-| `retrobox.ini` | `retrobox.ini.d/*.ini` |
+Drop-ins are read after the main file in name order; later files win key by key.
+Saving writes only what you changed into the main file, so values that come from
+drop-ins are never copied into it. Settings that used to live in `config.toml`
+(`[system_views]`, `[emulator_overrides]`) move to `systems.ini` on first start.
 
-When the launcher saves `config.toml` it writes only the values you changed
-in the UI, so hand-written settings and drop-ins are not flattened into it.
+### `systems.ini`
+
+```ini
+[snes]                          ; one system
+view = grid                     ; basic | detailed | grid
+emulator = libretro/snes9x      ; emulator[/core]
+group = nintendo                ; merge into a group (see below)
+ungroup = true                  ; never merge this system
+
+[snes:Super Mario World.sfc]    ; one game
+emulator = libretro/bsnes
+
+[group.nintendo]
+fullname = Nintendo
+
+[collections]                   ; same names as EmulationStation's settings
+auto = favorites, lastplayed
+custom = My list
+```
+
+### `game_settings.ini`
+
+```ini
+[global]
+shaderset = crt
+
+[snes]
+bezel = none
+
+[snes:Super Mario World.sfc]
+smooth = 1
+```
 
 ## Features, shaders and decorations
 
@@ -116,16 +150,16 @@ With the Retrobox integration on, `Select` on a game list opens
 **Features (all systems)**. The pages are built from the `emulator_options`
 YAML files of Retrobox (the emulator and core in use pick the entries), with
 `< >` to change a value, `A` for the next one, `X` for the default and free text
-opening the on-screen keyboard. Values are stored where Retrobox's configgen
-reads them (`es_settings.cfg`, keys `global.K`, `<system>.K`, `<system>["<rom>"].K`),
-and only the lines being edited are touched.
+opening the on-screen keyboard. Values go to `game_settings.ini` (Retrobox's
+configgen will read them from there once adapted); `es_settings.cfg` is never written.
 
 Shader sets and decorations offer the sets found on disk. Where to look is set
 by hand in `config.toml` (there is no GUI for it):
 
 ```toml
 [paths]
-settings_file    = "/home/me/.config/retrobox/frontend/.emulationstation/es_settings.cfg"
+settings_file    = "/home/me/.config/retrolaunch/game_settings.ini"
+collections_dir  = "/home/me/.config/retrobox/frontend/.emulationstation/collections"
 shaders_dir      = "/home/me/.local/share/retrobox/shaders"       # <dir>/configs/<set>/rendering-defaults.yml
 decorations_dirs = ["/home/me/.local/share/retrobox/decorations", "/usr/share/retrobox/decorations"]
 features_dirs    = ["/home/me/my-features"]                       # extra emulator_options YAML
@@ -134,26 +168,39 @@ features_dirs    = ["/home/me/my-features"]                       # extra emulat
 Anything left out falls back to Retrobox's folders (or the launcher's own
 data directory when the integration is off).
 
-## Game lists
+## Game lists, collections and groups
 
 * **Automatic refresh:** the library folders are polled every few seconds; when
   ROMs or a `gamelist.xml` are added, removed or changed the lists are rescanned
   in the background and you stay on the same system and game. Nothing is
   refreshed while a menu is open or a game is running; *Refresh game lists* in
   the options menu does it on demand.
-* **Custom lists:** `Select` → *Add to list...* puts the highlighted game in a
-  list (`My list` by default). Lists are plain files, `collections/custom-<name>.cfg`
-  in the data directory, one ROM path per line (EmulationStation's format);
-  create more by adding files. Inside a list, *Remove from this list* takes it out.
-* **Console groups:** merge systems into one entry in `config.toml`; the members
-  stay visible unless they are in the ignored systems of Retrobox.
+* **Automatic collections**, as in EmulationStation: `all`, `favorites`,
+  `lastplayed` (the latest 25), `neverplayed`, `2players` and `4players`. Show or
+  hide them from *Main menu → Collections* (or `[collections] auto`). Last-played
+  times are kept in `plays.ini` in the data directory; `gamelist.xml` is never
+  rewritten.
+* **Custom collections:** `custom-<name>.cfg` files with one ROM path per line, the
+  format EmulationStation uses (`%ROMPATH%/…` and `~/…` also work). With Retrobox
+  they live in EmulationStation's own `collections` folder, so both frontends share
+  them. *Select → Add to collection...* toggles the highlighted game in each
+  collection (`My list` exists by default) and a new collection is shown at once;
+  inside a collection, *Remove from this collection* takes it out. Creating a
+  collection with a different name means adding the file by hand for now, and
+  Retrobox's `.xcc` filter collections are not read.
+* **Groups:** systems with the same group appear as one system (members are
+  hidden), unless a system sets `ungroup = true`. With the Retrobox integration the
+  group is the `group` of each system's YAML and `systems.ini` groups are ignored;
+  without it, set `group =` in the system's section.
 
-  ```toml
-  [groups]
-  Nintendo = ["nes", "snes", "n64"]
-  ```
+Games of a collection or group launch with the system their file belongs to.
 
-Games of a list or group launch with the system their file belongs to.
+## Launching with another application open
+
+When the launcher can manage windows (Openbox via `wmctrl`, labwc via `wlrctl`),
+choosing a game or an application while a different application is open asks
+whether to close the open one first. Choosing the application that is already open
+brings its window to the front instead of starting a second copy.
 
 ## Interface widgets
 

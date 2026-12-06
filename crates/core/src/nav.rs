@@ -9,13 +9,13 @@
 
 use crate::appsmenu::{self, AppsView};
 use crate::featuresview::{self, FeaturesView};
-use crate::settings_file::Scope;
+use crate::game_settings::Scope;
 use crate::cards;
 use crate::collections;
 use crate::dashboard::{self, TileKind};
 use crate::games::{self, GameSort};
 use crate::launch;
-use crate::scanner::sort_systems;
+use crate::scanner::{sort_systems, Owner};
 use crate::services::{Capabilities, Reply, Request};
 use crate::settings::{self, Page};
 use crate::{AppsStyle, Button, Config, PowerAction, SortKey, System, ViewStyle};
@@ -62,6 +62,8 @@ pub enum MenuKind {
     ConfirmPower(PowerAction),
     /// Pick the custom list the current game goes into.
     AddToList,
+    /// Show or hide the automatic and custom collections.
+    Collections,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +77,10 @@ pub enum MenuAction {
     Open(MenuKind),
     OpenApps,
     OpenFeatures(FeatureTarget),
-    /// Put the current game in the n-th entry of `Model::list_choices`.
-    AddToList(usize),
+    /// Put the current game in (or take it out of) the n-th entry of `Model::list_choices`.
+    ToggleInList(usize),
+    /// Show or hide the n-th collection of the Collections menu (automatic ones first).
+    ToggleCollection(usize),
     /// Take the current game out of the custom list being browsed.
     RemoveFromList,
     Back,
@@ -178,6 +182,10 @@ pub enum Effect {
     SwapPlayers { a: usize, b: usize },
     SaveConfig,
     SaveFavorites,
+    /// The user agreed to close the open application and start this game.
+    ReplaceForGame { system: usize, game: usize },
+    /// Rebuild the collections after the user showed or hid some.
+    RefreshCollections,
     /// Put a ROM in a custom list (creating it) and save the list.
     AddToList { name: String, path: std::path::PathBuf },
     /// Take a ROM out of a custom list and save it.
@@ -194,6 +202,17 @@ pub struct Place {
     pub game: Option<std::path::PathBuf>,
     pub sort: GameSort,
     pub favorites_first: bool,
+}
+
+/// Question shown when a game is launched while an application is open.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameAsk {
+    /// Name of the application that is open.
+    pub running: String,
+    /// Name of the game that was asked for.
+    pub game: String,
+    pub system: usize,
+    pub index: usize,
 }
 
 /// What a features page is about.
@@ -271,8 +290,10 @@ pub struct Model {
     pub features: Option<FeaturesView>,
     /// Whether any feature definitions were found (menu entries are hidden otherwise).
     pub features_available: bool,
-    /// Names of the custom lists that exist (the app keeps this current).
-    pub list_names: Vec<String>,
+    /// Pending "close the open application first?" question for a game.
+    pub game_ask: Option<GameAsk>,
+    /// The custom collections that exist (the app keeps this current).
+    pub lists: collections::Lists,
     /// Applications card, when open.
     pub apps: Option<AppsView>,
     /// Names of the installed applications, in card order.
@@ -309,7 +330,8 @@ impl Default for Model {
             menus: vec![],
             features: None,
             features_available: false,
-            list_names: Vec::new(),
+            game_ask: None,
+            lists: collections::Lists::default(),
             apps: None,
             app_names: Vec::new(),
             apps_cols: 1,
@@ -327,7 +349,7 @@ fn wrap(i: usize, delta: isize, len: usize) -> usize {
 
 impl Model {
     pub fn view_style(config: &Config, system_id: &str) -> ViewStyle {
-        config.system_views.get(system_id).copied().unwrap_or(config.gamelist_view)
+        config.systems.view(system_id).unwrap_or(config.gamelist_view)
     }
 
     pub fn selected_game_index(&self) -> Option<(usize, usize)> {
@@ -380,6 +402,14 @@ impl Model {
 
     pub fn handle(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if let Some(ask) = self.game_ask.take() {
+            match b {
+                Button::A => fx.push(Effect::ReplaceForGame { system: ask.system, game: ask.index }),
+                Button::B => {}
+                _ => self.game_ask = Some(ask),
+            }
+            return fx;
+        }
         if self.features.is_some() {
             self.handle_features(b, &mut fx);
         } else if self.settings.is_some() {
@@ -461,7 +491,7 @@ impl Model {
                 same
             }
             Hit::Answer(yes) => {
-                if self.apps.as_ref().is_none_or(|v| v.ask.is_none()) {
+                if self.apps.as_ref().is_none_or(|v| v.ask.is_none()) && self.game_ask.is_none() {
                     return vec![];
                 }
                 return self.handle(if yes { Button::A } else { Button::B }, ctx);
@@ -618,6 +648,11 @@ impl Model {
         if let Some(v) = self.apps.as_mut() {
             v.ask_replace(running, target);
         }
+    }
+
+    /// Another application is open: ask whether to close it before starting a game.
+    pub fn ask_game(&mut self, running: String, game: String, system: usize, index: usize) {
+        self.game_ask = Some(GameAsk { running, game, system, index });
     }
 
     /// A card was dragged with the mouse or a finger onto another one.
@@ -821,7 +856,8 @@ impl Model {
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
-            MenuKind::AddToList => "ADD TO LIST".into(),
+            MenuKind::AddToList => "ADD TO COLLECTION".into(),
+            MenuKind::Collections => "COLLECTIONS".into(),
         }
     }
 
@@ -834,6 +870,7 @@ impl Model {
                 if self.features_available {
                     v.push(MenuItem::new("Features (all systems)", OpenFeatures(FeatureTarget::Global)));
                 }
+                v.push(MenuItem::new("Collections", Open(MenuKind::Collections)));
                 v.extend([MenuItem::new("Refresh game lists", Rescan), MenuItem::new("Shut down / restart", Open(MenuKind::Power)), MenuItem::new("Close", Close)]);
                 v
             }
@@ -876,23 +913,23 @@ impl Model {
                     MenuItem::new("Refresh game lists", Rescan),
                 ];
                 if let Some((sys, rom)) = env.retrobox.then(|| self.current_rom(env.systems)).flatten() {
-                    if sys.def.as_ref().is_some_and(|d| !d.emulators.is_empty()) {
+                    if sys.def.is_some_and(|d| !d.emulators.is_empty()) {
                         let show = |k: String| {
-                            env.config.emulator_overrides.get(&k).cloned().unwrap_or_else(|| "Default".into())
+                            env.config.systems.emulators.get(&k).cloned().unwrap_or_else(|| "Default".into())
                         };
-                        v.push(MenuItem::with("Emulator (this system)", show(sys.id.clone()), CycleEmulator { per_game: false }));
+                        v.push(MenuItem::with("Emulator (this system)", show(sys.id.to_string()), CycleEmulator { per_game: false }));
                         v.push(MenuItem::with(
                             "Emulator (this game)",
-                            show(launch::game_key(&sys.id, rom)),
+                            show(launch::game_key(sys.id, rom)),
                             CycleEmulator { per_game: true },
                         ));
                     }
                 }
-                if let Some((sys, _)) = self.current_rom(env.systems) {
-                    if collections::list_name(sys).is_some() {
-                        v.push(MenuItem::new("Remove from this list", RemoveFromList));
+                if let Some(listed) = self.games.as_ref().and_then(|v| env.systems.get(v.system)) {
+                    if collections::list_name(listed).is_some() {
+                        v.push(MenuItem::new("Remove from this collection", RemoveFromList));
                     } else {
-                        v.push(MenuItem::new("Add to list...", Open(MenuKind::AddToList)));
+                        v.push(MenuItem::new("Add to collection...", Open(MenuKind::AddToList)));
                     }
                 }
                 if let (true, Some(view)) = (self.features_available, g) {
@@ -909,7 +946,23 @@ impl Model {
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
                 .collect(),
-            MenuKind::AddToList => self.list_choices().into_iter().enumerate().map(|(i, n)| MenuItem::new(n, AddToList(i))).collect(),
+            MenuKind::AddToList => {
+                let rom = self.current_rom(env.systems).map(|(_, r)| r);
+                self.list_choices()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, n)| {
+                        let inside = rom.is_some_and(|r| self.lists.contains(&n, r));
+                        MenuItem::with(n, if inside { "Yes" } else { "No" }, ToggleInList(i))
+                    })
+                    .collect()
+            }
+            MenuKind::Collections => {
+                let on = |b: bool| if b { "On" } else { "Off" };
+                let auto = collections::Auto::ALL.into_iter().map(|a| (a.label().to_string(), collections::auto_enabled(&config.systems, a)));
+                let custom = self.lists.names().into_iter().map(|n| (n.clone(), collections::custom_enabled(&config.systems, &n)));
+                auto.chain(custom).enumerate().map(|(i, (name, enabled))| MenuItem::with(name, on(enabled), ToggleCollection(i))).collect()
+            }
             MenuKind::Power => power.iter().map(|a| MenuItem::new(a.label(), Open(MenuKind::ConfirmPower(*a)))).collect(),
             MenuKind::ConfirmPower(a) => vec![
                 MenuItem::new(format!("Yes, {}", a.label().to_lowercase()), Power(a)),
@@ -942,16 +995,17 @@ impl Model {
     }
 
     /// System and ROM path under the cursor in the game list.
-    fn current_rom<'s>(&self, systems: &'s [System]) -> Option<(&'s System, &'s std::path::Path)> {
+    /// System a game launches with (not the group or collection it is listed in) and its file.
+    fn current_rom<'s>(&self, systems: &'s [System]) -> Option<(Owner<'s>, &'s std::path::Path)> {
         let v = self.games.as_ref()?;
         let sys = systems.get(v.system)?;
         let game = sys.games.get(*v.order.get(v.cursor)?)?;
-        Some((collections::owner(systems, game).unwrap_or(sys), game.path.as_path()))
+        Some((sys.owner(game), game.path.as_path()))
     }
 
     /// Lists a game can be added to: the existing ones plus the default list.
     pub fn list_choices(&self) -> Vec<String> {
-        let mut names = self.list_names.clone();
+        let mut names = self.lists.names();
         if !names.iter().any(|n| n == collections::DEFAULT_LIST) {
             names.push(collections::DEFAULT_LIST.to_string());
         }
@@ -970,13 +1024,22 @@ impl Model {
                 self.menus.clear();
                 self.apps = Some(AppsView::default());
             }
-            MenuAction::AddToList(i) => {
+            MenuAction::ToggleInList(i) => {
                 let name = self.list_choices().get(i).cloned();
-                let path = self.games.as_ref().and_then(|v| ctx.systems.get(v.system)?.games.get(*v.order.get(v.cursor)?)).map(|g| g.path.clone());
+                let path = self.current_rom(ctx.systems).map(|(_, p)| p.to_path_buf());
                 self.menus.clear();
                 if let (Some(name), Some(path)) = (name, path) {
-                    fx.push(Effect::AddToList { name, path });
+                    fx.push(if self.lists.contains(&name, &path) { Effect::RemoveFromList { name, path } } else { Effect::AddToList { name, path } });
                 }
+            }
+            MenuAction::ToggleCollection(i) => {
+                let autos = collections::Auto::ALL;
+                if let Some(a) = autos.get(i) {
+                    collections::toggle_auto(&mut ctx.config.systems, *a);
+                } else if let Some(name) = self.lists.names().get(i - autos.len()) {
+                    collections::toggle_custom(&mut ctx.config.systems, &self.lists.names(), name);
+                }
+                fx.extend([Effect::SaveConfig, Effect::RefreshCollections]);
             }
             MenuAction::RemoveFromList => {
                 let found = self.games.as_ref().and_then(|v| {
@@ -1012,7 +1075,7 @@ impl Model {
                 if let Some(v) = &self.games {
                     let id = ctx.systems[v.system].id.clone();
                     let next = Self::view_style(ctx.config, &id).next();
-                    ctx.config.system_views.insert(id, next);
+                    ctx.config.systems.views.insert(id, next);
                 } else {
                     ctx.config.gamelist_view = ctx.config.gamelist_view.next();
                 }
@@ -1040,12 +1103,12 @@ impl Model {
             }
             MenuAction::CycleEmulator { per_game } => {
                 let Some((sys, rom)) = self.current_rom(ctx.systems) else { return };
-                let Some(def) = sys.def.clone() else { return };
-                let key = if per_game { launch::game_key(&sys.id, rom) } else { sys.id.clone() };
-                let next = launch::next_choice(ctx.config.emulator_overrides.get(&key).map(String::as_str), &launch::choices(&def));
+                let Some(def) = sys.def.cloned() else { return };
+                let key = if per_game { launch::game_key(sys.id, rom) } else { sys.id.to_string() };
+                let next = launch::next_choice(ctx.config.systems.emulators.get(&key).map(String::as_str), &launch::choices(&def));
                 match next {
-                    Some(c) => ctx.config.emulator_overrides.insert(key, c.encode()),
-                    None => ctx.config.emulator_overrides.remove(&key),
+                    Some(c) => ctx.config.systems.emulators.insert(key, c.encode()),
+                    None => ctx.config.systems.emulators.remove(&key),
                 };
                 fx.push(Effect::SaveConfig);
             }
@@ -1069,7 +1132,7 @@ mod tests {
     use std::path::PathBuf;
 
     fn game(n: &str) -> Game {
-        Game { name: n.into(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None }
+        Game { name: n.into(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None, origin: None }
     }
     fn system(id: &str, names: &[&str]) -> System {
         System { id: id.into(), fullname: id.into(), def: crate::systems::SystemCatalog::builtin().get(id), path: PathBuf::new(), games: names.iter().map(|n| game(n)).collect(), collection: false }
@@ -1141,7 +1204,7 @@ mod tests {
     #[test]
     fn grid_moves_by_columns_and_clamps() {
         let mut f = Fx::new();
-        f.config.system_views.insert("nes".into(), ViewStyle::Grid);
+        f.config.systems.views.insert("nes".into(), ViewStyle::Grid);
         f.model.grid_cols = 2;
         f.press(&[PageDown, A, Down]);
         assert_eq!(f.model.games.as_ref().unwrap().cursor, 2);
@@ -1217,6 +1280,18 @@ mod tests {
     }
 
     #[test]
+    fn game_question_needs_a_yes_and_blocks_other_buttons() {
+        let mut f = Fx::new();
+        f.model.ask_game("Kodi".into(), "Aa".into(), 0, 1);
+        assert!(f.press(&[Down, Start]).is_empty());
+        assert!(f.model.game_ask.is_some(), "other buttons do not dismiss it");
+        assert!(f.press(&[B]).is_empty() && f.model.game_ask.is_none());
+        f.model.ask_game("Kodi".into(), "Aa".into(), 0, 1);
+        assert_eq!(f.press(&[A]), vec![Effect::ReplaceForGame { system: 0, game: 1 }]);
+        assert!(f.model.game_ask.is_none());
+    }
+
+    #[test]
     fn letter_jump_with_l2_r2() {
         let mut f = Fx::new();
         f.press(&[PageDown, A, R2]);
@@ -1244,7 +1319,7 @@ mod tests {
     #[test]
     fn power_effect_requires_confirmation_step() {
         let mut f = Fx::new();
-        f.press(&[Start, Down, Down, Down, A]); // Apagar / reiniciar
+        f.press(&[Start, Down, Down, Down, Down, A]); // Apagar / reiniciar
         assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
         let fx1 = f.press(&[A]);
         assert!(fx1.is_empty());
@@ -1256,8 +1331,8 @@ mod tests {
     fn view_style_cycles_per_system() {
         let mut f = Fx::new();
         f.press(&[PageDown, A, Select, A]); // opciones → cambiar estilo
-        assert_eq!(f.config.system_views.get("nes"), Some(&ViewStyle::Grid));
-        assert_eq!(f.config.system_views.get("snes"), None);
+        assert_eq!(f.config.systems.views.get("nes"), Some(&ViewStyle::Grid));
+        assert_eq!(f.config.systems.views.get("snes"), None);
     }
 
     #[test]

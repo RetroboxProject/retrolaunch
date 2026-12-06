@@ -136,6 +136,9 @@ impl Ui {
         if model.apps.is_some() {
             self.apps_card(g, screen, model, v, dt);
         }
+        if let Some(a) = &model.game_ask {
+            self.replace_dialog(g, screen, &a.running, &a.game);
+        }
         if let Some(s) = &model.settings {
             self.settings_screen(g, screen, s);
         }
@@ -174,7 +177,8 @@ impl Ui {
             }
             lerp_to(&mut self.tile_scroll, target.min(0.0), dt);
         }
-        let total: usize = v.systems.iter().map(|s| s.games.len()).sum();
+        let library = || v.systems.iter().filter(|s| !retrolaunch_core::collections::is_derived(s));
+        let total: usize = library().map(|s| s.games.len()).sum();
         let pal = self.theme.colors.tile_palette.clone();
         for (i, (kind, c)) in model.tiles.iter().zip(&cells).enumerate() {
             let rect = pos(c).translate(self.tile_scroll, 0.0);
@@ -202,7 +206,7 @@ impl Ui {
                 TileKind::AnalogClock => self.analog_clock(g, Rect::new(inner.x, inner.y + 20.0 * k, inner.w, inner.h - 20.0 * k), now, tc),
                 TileKind::Library => {
                     g.text_anchored(&format!("{total} games"), FontId::Bold, 36.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
-                    g.text_anchored(&format!("in {} systems", v.systems.len()), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
+                    g.text_anchored(&format!("in {} systems", library().count()), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
                 }
             }
             if focused {

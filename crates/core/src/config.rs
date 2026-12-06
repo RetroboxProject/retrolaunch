@@ -2,7 +2,6 @@
 
 use crate::layers;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Game list view styles, as in EmulationStation
@@ -18,6 +17,14 @@ pub enum ViewStyle {
 
 impl ViewStyle {
     pub const ALL: [ViewStyle; 3] = [ViewStyle::Basic, ViewStyle::Detailed, ViewStyle::Grid];
+    /// Name used in `systems.ini`.
+    pub fn id(self) -> &'static str {
+        match self {
+            ViewStyle::Basic => "basic",
+            ViewStyle::Detailed => "detailed",
+            ViewStyle::Grid => "grid",
+        }
+    }
     pub fn next(self) -> Self {
         match self {
             ViewStyle::Basic => ViewStyle::Detailed,
@@ -58,12 +65,15 @@ impl AppsStyle {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Paths {
-    /// Where per-system and per-game feature values are stored (Retrobox: `es_settings.cfg`).
+    /// Where per-system and per-game feature values are stored (default: `game_settings.ini` in the config directory).
     pub settings_file: Option<PathBuf>,
     /// Shader sets: `<dir>/configs/<set>/rendering-defaults.yml`.
     pub shaders_dir: Option<PathBuf>,
     /// Decoration (bezel) sets: every sub-folder of these is a set; the first folder wins a repeated name.
     pub decorations_dirs: Vec<PathBuf>,
+    /// Folder of the custom collections (`custom-<name>.cfg`). Default: EmulationStation's own
+    /// `collections` folder with Retrobox, else `collections` in the data directory.
+    pub collections_dir: Option<PathBuf>,
     /// Extra folders of feature YAML files, read after the defaults (a file of the same name replaces).
     pub features_dirs: Vec<PathBuf>,
 }
@@ -73,14 +83,13 @@ pub struct Paths {
 pub struct Config {
     /// Shaders, decorations and feature storage locations (`[paths]`).
     pub paths: Paths,
-    /// Console groups: name → system ids merged into one list (`[groups]`).
-    pub groups: BTreeMap<String, Vec<String>>,
+    /// Per-system settings, read from `systems.ini` (not part of `config.toml`).
+    #[serde(skip)]
+    pub systems: crate::sysconfig::SystemSettings,
     /// Layout of the Applications card.
     pub apps_view: AppsStyle,
     /// Default view of the game lists.
     pub gamelist_view: ViewStyle,
-    /// Per-system overrides (key = Batocera name).
-    pub system_views: BTreeMap<String, ViewStyle>,
     pub roms_dir: PathBuf,
     /// Theme id (`light`, `dark` or a folder in `<config>/themes`).
     pub theme: String,
@@ -88,8 +97,6 @@ pub struct Config {
     pub retrobox_integration: bool,
     /// Optional static wallpaper.
     pub wallpaper: Option<PathBuf>,
-    /// Emulator choices: key `system` or `system:rom.ext`, value `emulator/core`.
-    pub emulator_overrides: BTreeMap<String, String>,
     /// Generic launch command (`%ROM%`, `%SYSTEM%`, `%BASENAME%`) used when Retrobox is not active.
     pub launch_command: Option<String>,
     /// Player order of the gamepads (stable keys, see `players`).
@@ -100,15 +107,13 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             paths: Paths::default(),
-            groups: BTreeMap::new(),
+            systems: crate::sysconfig::SystemSettings::default(),
             apps_view: AppsStyle::default(),
             gamelist_view: ViewStyle::default(),
-            system_views: BTreeMap::new(),
             roms_dir: PathBuf::from("/var/penguintb/juegos/roms"),
             theme: "dark".to_string(),
             retrobox_integration: true,
             wallpaper: None,
-            emulator_overrides: BTreeMap::new(),
             launch_command: None,
             player_order: Vec::new(),
         }
@@ -198,17 +203,16 @@ mod tests {
         let path = dir.join("config.toml");
         std::fs::create_dir_all(crate::layers::dropin_dir(&path)).unwrap();
         std::fs::write(&path, "theme = \"light\"\n").unwrap();
-        std::fs::write(crate::layers::dropin_dir(&path).join("10-view.toml"), "gamelist_view = \"grid\"\n[system_views]\nsnes = \"basic\"\n").unwrap();
+        std::fs::write(crate::layers::dropin_dir(&path).join("10-view.toml"), "gamelist_view = \"grid\"\n").unwrap();
         std::fs::write(crate::layers::dropin_dir(&path).join("20-bad.toml"), "this is not toml").unwrap();
         let loaded = Config::load_or_create(&path);
         assert_eq!((loaded.theme.as_str(), loaded.gamelist_view), ("light", ViewStyle::Grid));
-        assert_eq!(loaded.system_views.get("snes"), Some(&ViewStyle::Basic));
         let mut changed = loaded.clone();
         changed.theme = "dark".into();
         changed.save_changes(&path, &loaded).unwrap();
         let saved = std::fs::read_to_string(&path).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(saved.contains("theme = \"dark\""));
-        assert!(!saved.contains("gamelist_view") && !saved.contains("snes"), "drop-in values stay in their file: {saved}");
+        assert!(!saved.contains("gamelist_view"), "drop-in values stay in their file: {saved}");
     }
 }

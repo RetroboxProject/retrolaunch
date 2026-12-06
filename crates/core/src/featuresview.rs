@@ -5,7 +5,7 @@
 
 use crate::features::{Choice, Feature, Locations};
 use crate::input::Button;
-use crate::settings_file::Scope;
+use crate::game_settings::Scope;
 use crate::vkeyboard::{Keyboard, Outcome as KeyOutcome};
 
 #[derive(Debug, Clone, PartialEq, Eq)]

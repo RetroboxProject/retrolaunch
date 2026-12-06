@@ -9,13 +9,14 @@ use retrolaunch_core::mapper::{Detect, Mapper};
 use retrolaunch_core::nav::{PadEntry, PadStatus};
 use retrolaunch_core::collections;
 use retrolaunch_core::favorites;
+use retrolaunch_core::plays::{self, Plays};
 use retrolaunch_core::nav::{Ctx, Effect, Model, ThemeEntry};
 use retrolaunch_core::platform::Platform;
-use retrolaunch_core::scanner::{self, sort_systems};
+use retrolaunch_core::scanner;
 use retrolaunch_core::launch::{self, PadInfo};
 use retrolaunch_core::retrobox::{self, Install};
 use retrolaunch_core::systems::SystemCatalog;
-use retrolaunch_core::{scan_roms, Button, Config, SortKey, System};
+use retrolaunch_core::{scan_roms, Button, Config, System};
 use std::sync::Arc;
 use retrolaunch_platform::CurrentPlatform;
 use retrolaunch_theme::{Theme, Themes};
@@ -23,7 +24,7 @@ use retrolaunch_core::apps::AppEntry;
 use retrolaunch_core::features::{self, FeatureCatalog, Locations};
 use retrolaunch_core::featuresview::FeaturesView;
 use retrolaunch_core::nav::FeatureTarget;
-use retrolaunch_core::settings_file::{Scope, SettingsFile};
+use retrolaunch_core::game_settings::{self, Scope};
 use retrolaunch_core::services::windows::{self, Decision};
 use retrolaunch_core::services::{Capabilities, Domain, NetState, Reply, Request, Window};
 use retrolaunch_core::status::Battery;
@@ -48,10 +49,13 @@ struct State {
     /// The configuration as last read or saved (drop-ins and runtime overrides included).
     config_loaded: Config,
     config_path: std::path::PathBuf,
+    systems_path: std::path::PathBuf,
     favorites_path: std::path::PathBuf,
     /// Custom lists (`custom-<name>.cfg`) and where they live.
     lists: collections::Lists,
     collections_dir: std::path::PathBuf,
+    plays_path: std::path::PathBuf,
+    retrobox_on: bool,
     themes: Themes,
     theme_list: Vec<ThemeEntry>,
     systems: Vec<System>,
@@ -119,14 +123,21 @@ struct State {
 }
 
 /// Where an application request stands while the window list is being read.
+/// What an application switch ends by starting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    App(usize),
+    Game { system: usize, game: usize },
+}
+
 enum AppFlow {
     Idle,
     /// Waiting for the window list to decide between start / bring forward / ask.
-    Checking(usize),
+    Checking(Target),
     /// The user chose to replace the open app; waiting for the list to find its window.
-    Finding(usize),
+    Finding(Target),
     /// Close requested; polling until the window is gone, then start `target`.
-    Closing { target: usize, window: Window, until: Instant, next: Instant },
+    Closing { target: Target, window: Window, until: Instant, next: Instant },
 }
 
 /// Pointer drag of a Players card. It only becomes a drag after moving a few
@@ -233,26 +244,28 @@ impl State {
             self.toast("A game is already running".to_string());
             return;
         }
-        let g = &self.systems[system].games[game];
-        // Games of a list or group launch with the system their file lives in.
-        let Some(sys) = collections::owner(&self.systems, g).or(Some(&self.systems[system]).filter(|s| !s.collection)) else {
-            self.toast(format!("Cannot find the system of «{}»", g.name));
-            return;
-        };
+        let listed = &self.systems[system];
+        let g = &listed.games[game];
+        // Games of a group or collection launch with the system their file belongs to.
+        let sys = listed.owner(g).id.to_string();
         let spec = if let Some(inst) = &self.install {
             let info_path = self.runtime_dir.join("game.xml");
-            if let Err(e) = std::fs::write(&info_path, launch::game_info_xml(sys, g)) {
+            if let Err(e) = std::fs::write(&info_path, launch::game_info_xml(&sys, g)) {
                 eprintln!("could not write {}: {e}", info_path.display());
             }
-            let choice = launch::resolve_choice(&self.config.emulator_overrides, &sys.id, &g.path);
+            let choice = launch::resolve_choice(&self.config.systems.emulators, &sys, &g.path);
             let pads = crate::launcher::with_device_paths(self.pad_infos.clone());
-            Some(launch::retrobox_command(&inst.launcher(), &sys.id, &g.path, choice.as_ref(), &pads, &info_path))
+            Some(launch::retrobox_command(&inst.launcher(), &sys, &g.path, choice.as_ref(), &pads, &info_path))
         } else {
-            self.config.launch_command.as_deref().and_then(|t| launch::template_command(t, &sys.id, &g.path))
+            self.config.launch_command.as_deref().and_then(|t| launch::template_command(t, &sys, &g.path))
         };
         let name = g.name.clone();
         match spec {
             Some(spec) => {
+                let path = g.path.clone();
+                if let Err(e) = Plays::record(&self.plays_path, &path, &plays::now()) {
+                    eprintln!("could not record the play: {e}");
+                }
                 let log = self.runtime_dir.join("launch.log");
                 self.running = Some(crate::launcher::spawn(name, spec, log));
             }
@@ -266,6 +279,8 @@ impl State {
         let name = r.name.clone();
         self.running = None;
         self.raise = true;
+        // The game just played moves up the "last played" collection.
+        self.refresh_collections();
         match outcome {
             crate::launcher::Outcome::Finished => {}
             crate::launcher::Outcome::Failed(why) => {
@@ -275,18 +290,23 @@ impl State {
         }
     }
 
-    /// Writes a custom list and rebuilds the list systems without touching the disk scan.
+    /// Writes a custom collection and rebuilds the collections.
     fn save_list(&mut self, name: &str) {
         if let Err(e) = self.lists.save(&self.collections_dir, name) {
-            self.toast(format!("Could not save the list: {e}"));
+            self.toast(format!("Could not save the collection: {e}"));
         }
+        self.refresh_collections();
+    }
+
+    /// Rebuilds the automatic and custom collections without scanning the disk,
+    /// keeping the user where they are.
+    fn refresh_collections(&mut self) {
         let place = self.model.place(&self.systems);
-        self.systems.retain(|s| collections::list_name(s).is_none());
-        let lists = collections::list_systems(&self.systems, &self.lists);
-        self.systems.extend(lists);
-        sort_systems(&mut self.systems, SortKey::Name);
+        Plays::load(&self.plays_path).apply(&mut self.systems);
+        let opts = collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored };
+        collections::derive(&mut self.systems, &opts);
         self.model.restore(place, &self.systems);
-        self.model.list_names = self.lists.names();
+        self.model.lists = self.lists.clone();
     }
 
     fn rescan(&mut self) {
@@ -339,16 +359,11 @@ impl State {
         self.library_stamp = stamp;
         match result {
             Ok(mut s) => {
-                s.retain(|x| !x.games.is_empty());
-                // Groups see every system, hidden ones included; lists only what is shown.
-                let groups = collections::group_systems(&s, &self.config.groups);
-                s.retain(|x| !self.ignored.contains(&x.id));
-                s.extend(groups);
-                self.lists = collections::Lists::load(&self.collections_dir);
-                s.extend(collections::list_systems(&s, &self.lists));
+                self.lists = collections::Lists::load(&self.collections_dir, &self.config.roms_dir);
+                // Favorites and plays go on the games first: collections copy them.
                 favorites::apply(&mut s, &favorites::load(&self.favorites_path));
-                sort_systems(&mut s, SortKey::Name);
-                self.systems = s;
+                Plays::load(&self.plays_path).apply(&mut s);
+                self.systems = collections::compose(s, &collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored });
                 self.scan_error = None;
             }
             Err(e) => {
@@ -359,7 +374,7 @@ impl State {
         let place = self.scan_place.take();
         self.scan_quiet = false;
         self.model.restore(place, &self.systems);
-        self.model.list_names = self.lists.names();
+        self.model.lists = self.lists.clone();
     }
 
     /// Collects what the service worker has produced since the last frame.
@@ -397,21 +412,25 @@ impl State {
     /// Writes the changes made since the last save to the main config file,
     /// leaving what comes from drop-ins in their own files.
     fn save_config(&mut self) {
-        if self.config.save_changes(&self.config_path, &self.config_loaded).is_ok() {
+        let systems = self.config.systems.save_changes(&self.systems_path, &self.config_loaded.systems);
+        if let Err(e) = &systems {
+            self.toast(format!("Could not save {}: {e}", self.systems_path.display()));
+        }
+        if self.config.save_changes(&self.config_path, &self.config_loaded).is_ok() && systems.is_ok() {
             self.config_loaded = self.config.clone();
         }
     }
 
     /// Emulator and core a game would run with: the user's override, else the system's default.
-    fn emulator_for(&self, sys: &System, rom: Option<&std::path::Path>) -> (String, String) {
-        let overrides = &self.config.emulator_overrides;
+    fn emulator_for(&self, id: &str, def: Option<&std::sync::Arc<retrolaunch_core::systems::SystemInfo>>, rom: Option<&std::path::Path>) -> (String, String) {
+        let overrides = &self.config.systems.emulators;
         let picked = match rom {
-            Some(r) => launch::resolve_choice(overrides, &sys.id, r),
-            None => overrides.get(&sys.id).and_then(|v| launch::Choice::parse(v)),
+            Some(r) => launch::resolve_choice(overrides, id, r),
+            None => overrides.get(id).and_then(|v| launch::Choice::parse(v)),
         };
         match picked {
             Some(c) => (c.emulator, c.core),
-            None => sys.def.as_ref().and_then(|d| d.default_choice()).map(|(e, c)| (e.to_string(), c.to_string())).unwrap_or_default(),
+            None => def.and_then(|d| d.default_choice()).map(|(e, c)| (e.to_string(), c.to_string())).unwrap_or_default(),
         }
     }
 
@@ -421,21 +440,21 @@ impl State {
             FeatureTarget::Global => ("ALL SYSTEMS".to_string(), Scope::Global, self.features.global_features()),
             FeatureTarget::System(i) => {
                 let Some(sys) = self.systems.get(i) else { return };
-                let (emu, core) = self.emulator_for(sys, None);
+                let (emu, core) = self.emulator_for(&sys.id, sys.def.as_ref(), None);
                 (format!("{} FEATURES", sys.fullname.to_uppercase()), Scope::System(sys.id.clone()), self.features.features_for(&emu, &core, &sys.id))
             }
             FeatureTarget::Game { system, game } => {
                 let Some(sys) = self.systems.get(system) else { return };
                 let Some(g) = sys.games.get(game) else { return };
-                let sys = collections::owner(&self.systems, g).unwrap_or(sys);
-                let (emu, core) = self.emulator_for(sys, Some(&g.path));
+                let owner = sys.owner(g);
+                let (emu, core) = self.emulator_for(owner.id, owner.def, Some(&g.path));
                 let file = g.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                (g.name.to_uppercase(), Scope::Game { system: sys.id.clone(), file }, self.features.features_for(&emu, &core, &sys.id))
+                (g.name.to_uppercase(), Scope::Game { system: owner.id.to_string(), file }, self.features.features_for(&emu, &core, owner.id))
             }
         };
-        let file = SettingsFile::load(&self.feature_store);
-        let key_scope = scope.clone();
-        self.model.features = Some(FeaturesView::new(title, scope, list, &self.feature_locations, |k| file.get(&key_scope.key(k))));
+        let values = game_settings::load(&self.feature_store);
+        let section = scope.section();
+        self.model.features = Some(FeaturesView::new(title, scope, list, &self.feature_locations, |k| values.get(&section, k).map(str::to_string)));
     }
 
     /// Starts the application at `i` as a detached process.
@@ -465,20 +484,52 @@ impl State {
         }
     }
 
+    /// The user agreed: close the open application, then start `target`.
+    fn replace_open_app(&mut self, target: Target) {
+        if self.caps.windows && self.req_tx.send(Request::WinList).is_ok() {
+            self.app_flow = AppFlow::Finding(target);
+        } else {
+            self.begin(target);
+        }
+    }
+
     fn request_app(&mut self, i: usize) {
         if !matches!(self.app_flow, AppFlow::Idle) || i >= self.apps.len() {
             return;
         }
         if self.caps.windows && self.req_tx.send(Request::WinList).is_ok() {
-            self.app_flow = AppFlow::Checking(i);
+            self.app_flow = AppFlow::Checking(Target::App(i));
         } else {
             self.launch_app_blind(i);
         }
     }
 
+    /// A game was chosen: if an application is open, ask before starting it.
+    fn request_game(&mut self, system: usize, game: usize) {
+        if !matches!(self.app_flow, AppFlow::Idle) {
+            return;
+        }
+        if self.caps.windows && !self.apps.is_empty() && self.running.is_none() && self.req_tx.send(Request::WinList).is_ok() {
+            self.app_flow = AppFlow::Checking(Target::Game { system, game });
+        } else {
+            self.start_launch(system, game);
+        }
+    }
+
+    /// Ends an application switch by starting what the user asked for.
+    fn begin(&mut self, target: Target) {
+        match target {
+            Target::App(i) => self.spawn_app(i),
+            Target::Game { system, game } => {
+                self.model.apps = None;
+                self.start_launch(system, game);
+            }
+        }
+    }
+
     fn windows_reply(&mut self, windows: &[Window]) {
         match std::mem::replace(&mut self.app_flow, AppFlow::Idle) {
-            AppFlow::Checking(i) => match windows::decide(&self.apps, i, windows, self.launched_app.as_deref()) {
+            AppFlow::Checking(Target::App(i)) => match windows::decide(&self.apps, i, windows, self.launched_app.as_deref()) {
                 Decision::Launch => self.spawn_app(i),
                 Decision::Focus(w) => {
                     let _ = self.req_tx.send(Request::WinActivate(w));
@@ -489,6 +540,13 @@ impl State {
                     self.model.ask_replace(name, i);
                 }
             },
+            AppFlow::Checking(Target::Game { system, game }) => match windows::running_app(&self.apps, windows, self.launched_app.as_deref()) {
+                Some((running, _)) => {
+                    let name = self.systems.get(system).and_then(|s| s.games.get(game)).map(|g| g.name.clone()).unwrap_or_default();
+                    self.model.ask_game(self.apps[running].name.clone(), name, system, game);
+                }
+                None => self.begin(Target::Game { system, game }),
+            },
             AppFlow::Finding(target) => match windows::running_app(&self.apps, windows, self.launched_app.as_deref()) {
                 Some((_, w)) => {
                     let window = w.clone();
@@ -497,11 +555,11 @@ impl State {
                         self.app_flow = AppFlow::Closing { target, window, until: now + CLOSE_WAIT, next: now + Duration::from_millis(300) };
                     }
                 }
-                None => self.spawn_app(target),
+                None => self.begin(target),
             },
             AppFlow::Closing { target, window, until, next } => {
                 if !windows.contains(&window) {
-                    self.spawn_app(target);
+                    self.begin(target);
                 } else {
                     self.app_flow = AppFlow::Closing { target, window, until, next };
                 }
@@ -512,7 +570,8 @@ impl State {
 
     fn windows_failed(&mut self, message: &str) {
         match std::mem::replace(&mut self.app_flow, AppFlow::Idle) {
-            AppFlow::Checking(i) => self.launch_app_blind(i),
+            AppFlow::Checking(Target::App(i)) => self.launch_app_blind(i),
+            AppFlow::Checking(game) => self.begin(game),
             AppFlow::Idle => {}
             _ => self.toast(format!("Could not close the application: {message}")),
         }
@@ -572,22 +631,15 @@ impl State {
             match e {
                 Effect::OpenFeatures(target) => self.open_features(target),
                 Effect::SetFeature { scope, key, value } => {
-                    let mut file = SettingsFile::load(&self.feature_store);
-                    file.apply(&scope.key(&key), value.as_deref());
-                    if let Err(e) = file.save(&self.feature_store) {
+                    if let Err(e) = game_settings::store(&self.feature_store, &scope, &key, value.as_deref()) {
                         self.toast(format!("Could not save {}: {e}", self.feature_store.display()));
                     }
                 }
                 Effect::LaunchApp(i) => self.request_app(i),
-                Effect::ReplaceApp(i) => {
-                    if self.caps.windows && self.req_tx.send(Request::WinList).is_ok() {
-                        self.app_flow = AppFlow::Finding(i);
-                    } else {
-                        self.spawn_app(i);
-                    }
-                }
+                Effect::ReplaceApp(i) => self.replace_open_app(Target::App(i)),
+                Effect::ReplaceForGame { system, game } => self.replace_open_app(Target::Game { system, game }),
                 Effect::Launch { system, game } => {
-                    self.start_launch(system, game);
+                    self.request_game(system, game);
                 }
                 Effect::Power(a) => {
                     if let Err(err) = self.platform.run_power(a) {
@@ -602,8 +654,11 @@ impl State {
                     self.theme_dirty = true;
                     self.save_config();
                 }
+                Effect::RefreshCollections => self.refresh_collections(),
                 Effect::AddToList { name, path } => {
                     let added = self.lists.add(&name, &path);
+                    collections::enable_custom(&mut self.config.systems, &name);
+                    self.save_config();
                     self.save_list(&name);
                     self.toast(if added { format!("Added to «{name}»") } else { format!("Already in «{name}»") });
                 }
@@ -651,7 +706,12 @@ pub fn run() -> Result<(), String> {
     let platform = CurrentPlatform;
     let dirs = platform.dirs();
     let config_path = dirs.config.join("config.toml");
+    let systems_path = dirs.config.join("systems.ini");
+    if let Err(e) = retrolaunch_core::sysconfig::migrate_legacy(&config_path, &systems_path) {
+        eprintln!("could not move system settings to {}: {e}", systems_path.display());
+    }
     let mut config = Config::load_or_create(&config_path);
+    config.systems = retrolaunch_core::sysconfig::SystemSettings::load(&systems_path);
     let mut fullscreen = false;
     let mut roms_from_cli = false;
     for arg in std::env::args().skip(1) {
@@ -729,15 +789,20 @@ pub fn run() -> Result<(), String> {
     let retrobox_data = install.is_some().then(|| dirs.data.parent().map(|p| p.join("retrobox"))).flatten();
     let feature_locations = Locations::resolve(&config.paths, retrobox_data.as_deref(), &dirs.data);
     let retrobox_es = install.is_some().then(|| retrobox_user.join("frontend/.emulationstation")).filter(|d| d.is_dir());
-    let feature_store = features::settings_file_path(&config.paths, retrobox_es.as_deref(), &dirs.config);
+    // EmulationStation's own collections folder when Retrobox is in use, so the files are shared.
+    let collections_dir = config.paths.collections_dir.clone().unwrap_or_else(|| retrobox_es.as_ref().map_or_else(|| dirs.data.join("collections"), |d| d.join("collections")));
+    let feature_store = game_settings::path(&config.paths, &dirs.config);
     let mut st = State {
         favorites_path: dirs.data.join("favorites.txt"),
-        lists: collections::Lists::load(&dirs.data.join("collections")),
-        collections_dir: dirs.data.join("collections"),
+        lists: collections::Lists::load(&collections_dir, &config.roms_dir),
+        collections_dir,
+        plays_path: dirs.data.join("plays.ini"),
+        retrobox_on: install.is_some(),
         platform,
         config_loaded: config.clone(),
         config,
         config_path,
+        systems_path,
         themes,
         theme_list,
         systems: vec![],

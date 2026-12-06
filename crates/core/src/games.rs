@@ -9,16 +9,18 @@ pub enum GameSort {
     Rating,
     Year,
     PlayCount,
+    LastPlayed,
 }
 
 impl GameSort {
-    pub const ALL: [GameSort; 4] = [GameSort::Name, GameSort::Rating, GameSort::Year, GameSort::PlayCount];
+    pub const ALL: [GameSort; 5] = [GameSort::Name, GameSort::Rating, GameSort::Year, GameSort::PlayCount, GameSort::LastPlayed];
     pub fn label(self) -> &'static str {
         match self {
             GameSort::Name => "Name",
             GameSort::Rating => "Rating",
             GameSort::Year => "Year",
             GameSort::PlayCount => "Play count",
+            GameSort::LastPlayed => "Last played",
         }
     }
     pub fn next(self) -> Self {
@@ -38,6 +40,8 @@ pub fn order(sys: &System, sort: GameSort, favorites_first: bool) -> Vec<usize> 
             GameSort::Rating => -((m.and_then(|m| m.rating).unwrap_or(0.0) * 1000.0) as i64),
             GameSort::Year => m.and_then(|m| m.year()).map_or(i64::MAX, i64::from),
             GameSort::PlayCount => -m.and_then(|m| m.playcount).map_or(0, i64::from),
+            // `YYYYMMDDTHHMMSS` read as one number: newer is larger.
+            GameSort::LastPlayed => -m.and_then(|m| m.lastplayed.as_deref()).and_then(|t| t.replace('T', "").parse::<i64>().ok()).unwrap_or(0),
         };
         (!(favorites_first && g.favorite), k, g.name.to_lowercase())
     });
@@ -85,7 +89,7 @@ mod tests {
             path: PathBuf::new(),
             games: names
                 .iter()
-                .map(|n| Game { name: n.to_string(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None })
+                .map(|n| Game { name: n.to_string(), path: PathBuf::from(n), image: None, thumbnail: None, marquee: None, favorite: false, meta: None, origin: None })
                 .collect(),
             collection: false,
         }

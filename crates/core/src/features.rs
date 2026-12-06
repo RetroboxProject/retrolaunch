@@ -428,15 +428,6 @@ impl Locations {
     }
 }
 
-/// File holding the feature values: `[paths] settings_file`, else Retrobox's
-/// `es_settings.cfg` when integrated, else `features.conf` in the launcher's config directory.
-pub fn settings_file_path(paths: &crate::Paths, retrobox_es_dir: Option<&Path>, own_config: &Path) -> PathBuf {
-    paths.settings_file.clone().unwrap_or_else(|| match retrobox_es_dir {
-        Some(d) => d.join("es_settings.cfg"),
-        None => own_config.join("features.conf"),
-    })
-}
-
 /// Directories of feature YAML files: the configured ones last, so they win.
 pub fn feature_layers(paths: &crate::Paths, retrobox_root: Option<&Path>, user_config: &Path) -> Vec<PathBuf> {
     let mut v = match retrobox_root {
@@ -636,10 +627,7 @@ core_features:
         let set = Paths { shaders_dir: Some("/x/shaders".into()), decorations_dirs: vec!["/x/bezels".into()], ..Paths::default() };
         let l = Locations::resolve(&set, Some(rb), own);
         assert_eq!((l.shaders, l.decorations), (Some("/x/shaders".into()), vec![PathBuf::from("/x/bezels")]));
-        assert_eq!(settings_file_path(&none, Some(Path::new("/es")), Path::new("/cfg")), PathBuf::from("/es/es_settings.cfg"));
-        assert_eq!(settings_file_path(&none, None, Path::new("/cfg")), PathBuf::from("/cfg/features.conf"));
         let custom = Paths { settings_file: Some("/my.cfg".into()), features_dirs: vec!["/extra".into()], ..Paths::default() };
-        assert_eq!(settings_file_path(&custom, None, Path::new("/cfg")), PathBuf::from("/my.cfg"));
         assert_eq!(feature_layers(&custom, None, Path::new("/cfg")), [PathBuf::from("/cfg/emulator_options"), "/extra".into()]);
     }
 }

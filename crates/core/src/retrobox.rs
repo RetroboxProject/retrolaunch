@@ -158,6 +158,7 @@ pub fn parse_systems_yaml(text: &str) -> Result<Vec<SystemInfo>, serde_yaml_ng::
             hw: hardware(scalar_string(get("hardware")).as_deref()),
             extensions,
             emulators,
+            group: scalar_string(get("group")).filter(|g| !g.is_empty()),
         });
     }
     Ok(out)

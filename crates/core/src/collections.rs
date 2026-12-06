@@ -1,25 +1,110 @@
-//! Custom lists and console groups: virtual systems whose games belong to real
-//! systems. Lists follow EmulationStation's `custom-<name>.cfg` convention (one
-//! ROM path per line); groups come from the `[groups]` table of the config.
+//! Game collections and system groups, modelled on EmulationStation's:
+//!
+//! * **Automatic collections** (`all`, `favorites`, `lastplayed`, `neverplayed`,
+//!   `2players`, `4players`), enabled with `[collections] auto` in `systems.ini`
+//!   (the same names EmulationStation keeps in `CollectionSystemsAuto`).
+//! * **Custom collections**: `custom-<name>.cfg` files, one ROM path per line,
+//!   the format EmulationStation reads and writes (`%ROMPATH%/…` and `~/…` are
+//!   understood too). Enabled with `[collections] custom`
+//!   (`CollectionSystemsCustom`); a collection created here is enabled at once.
+//! * **Groups**: systems that share a `group` are shown as one system; a
+//!   system can opt out with `ungroup`. With Retrobox the group comes from the
+//!   system's YAML, otherwise from `systems.ini`.
+//!
+//! All of them are virtual systems (`System::collection`) whose games keep the
+//! real system in [`Game::origin`] so they launch correctly.
 
-use crate::scanner::{Game, System};
-use std::collections::{BTreeMap, HashMap};
+use crate::scanner::{Game, Origin, System};
+use crate::sysconfig::SystemSettings;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-/// Id prefix of a custom list, as in EmulationStation's collection files.
+/// Id prefix of a custom collection, as in EmulationStation's collection files.
 pub const CUSTOM_PREFIX: &str = "custom-";
-/// Id prefix of a console group.
+/// Id prefix of an automatic collection.
+pub const AUTO_PREFIX: &str = "auto-";
+/// Id prefix of a system group.
 pub const GROUP_PREFIX: &str = "group-";
-/// List that "Add to list" offers when the user has not created any.
+/// Collection that "Add to collection" offers when the user has not created any.
 pub const DEFAULT_LIST: &str = "My list";
+/// Size of the "last played" collection, as in EmulationStation.
+pub const LAST_PLAYED_MAX: usize = 25;
 
-/// The custom lists on disk: name → ROM paths, in the order they were added.
+/// An automatic collection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Auto {
+    All,
+    Favorites,
+    LastPlayed,
+    NeverPlayed,
+    TwoPlayers,
+    FourPlayers,
+}
+
+impl Auto {
+    pub const ALL: [Auto; 6] = [Auto::All, Auto::Favorites, Auto::LastPlayed, Auto::NeverPlayed, Auto::TwoPlayers, Auto::FourPlayers];
+    /// Enabled when `[collections] auto` is not set.
+    pub const DEFAULT: [Auto; 2] = [Auto::Favorites, Auto::LastPlayed];
+
+    /// Name in the settings (EmulationStation's).
+    pub fn id(self) -> &'static str {
+        match self {
+            Auto::All => "all",
+            Auto::Favorites => "favorites",
+            Auto::LastPlayed => "lastplayed",
+            Auto::NeverPlayed => "neverplayed",
+            Auto::TwoPlayers => "2players",
+            Auto::FourPlayers => "4players",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Auto::All => "All games",
+            Auto::Favorites => "Favorites",
+            Auto::LastPlayed => "Last played",
+            Auto::NeverPlayed => "Never played",
+            Auto::TwoPlayers => "2 players",
+            Auto::FourPlayers => "4 players",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Auto> {
+        Auto::ALL.into_iter().find(|a| a.id() == id)
+    }
+
+    fn accepts(self, g: &Game) -> bool {
+        let meta = g.meta.as_ref();
+        let played = meta.is_some_and(|m| m.lastplayed.is_some() || m.playcount.unwrap_or(0) > 0);
+        match self {
+            Auto::All => true,
+            Auto::Favorites => g.favorite,
+            Auto::LastPlayed => meta.is_some_and(|m| m.lastplayed.is_some()),
+            Auto::NeverPlayed => !played,
+            Auto::TwoPlayers => meta.and_then(|m| m.players.as_deref()).is_some_and(|p| supports_players(p, 2)),
+            Auto::FourPlayers => meta.and_then(|m| m.players.as_deref()).is_some_and(|p| supports_players(p, 4)),
+        }
+    }
+}
+
+/// Whether a gamelist `players` value (`2`, `1-4`) includes `n` players.
+fn supports_players(value: &str, n: u32) -> bool {
+    let mut parts = value.split('-').map(|p| p.trim().parse::<u32>());
+    match (parts.next(), parts.next()) {
+        (Some(Ok(a)), None) => a == n,
+        (Some(Ok(a)), Some(Ok(b))) => (a..=b).contains(&n),
+        _ => false,
+    }
+}
+
+/// The custom collections on disk: name → ROM paths, in the order they were added.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Lists {
     lists: BTreeMap<String, Vec<PathBuf>>,
 }
 
-/// Keeps a list name safe to use as a file name.
+/// Keeps a collection name safe to use as a file name.
 pub fn clean_name(name: &str) -> String {
     let cleaned: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') { c } else { '_' }).collect();
     cleaned.trim().to_string()
@@ -29,14 +114,24 @@ fn file_name(name: &str) -> String {
     format!("{CUSTOM_PREFIX}{}.cfg", clean_name(name))
 }
 
-/// ROM paths of a list file (blank lines and `#` comments ignored).
-pub fn parse_list(text: &str) -> Vec<PathBuf> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(PathBuf::from).collect()
+/// ROM paths of a collection file: blank lines and `#` comments are ignored,
+/// `%ROMPATH%/` stands for the ROMs folder and `~/` for the home folder.
+pub fn parse_list(text: &str, roms_dir: &Path, home: Option<&Path>) -> Vec<PathBuf> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| match (l.strip_prefix("%ROMPATH%/"), l.strip_prefix("~/"), home) {
+            (Some(rest), _, _) => roms_dir.join(rest),
+            (_, Some(rest), Some(h)) => h.join(rest),
+            _ => PathBuf::from(l),
+        })
+        .collect()
 }
 
 impl Lists {
-    /// Reads every `custom-<name>.cfg` in `dir`; a missing folder means no lists.
-    pub fn load(dir: &Path) -> Self {
+    /// Reads every `custom-<name>.cfg` in `dir`; a missing folder means no collections.
+    pub fn load(dir: &Path, roms_dir: &Path) -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
         let mut lists = BTreeMap::new();
         let Ok(rd) = std::fs::read_dir(dir) else { return Self::default() };
         for entry in rd.flatten() {
@@ -44,30 +139,29 @@ impl Lists {
             let (Some(stem), Some("cfg")) = (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str())) else { continue };
             let Some(name) = stem.strip_prefix(CUSTOM_PREFIX) else { continue };
             if let Ok(text) = std::fs::read_to_string(&path) {
-                lists.insert(name.to_string(), parse_list(&text));
+                lists.insert(name.to_string(), parse_list(&text, roms_dir, home.as_deref()));
             }
         }
         Self { lists }
     }
 
-    /// Writes one list back (removing the file when it became empty is not done: an empty list stays).
+    /// Writes one collection back, one absolute path per line.
     pub fn save(&self, dir: &Path, name: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let text: String = self.lists.get(name).into_iter().flatten().map(|p| format!("{}\n", p.display())).collect();
         std::fs::write(dir.join(file_name(name)), text)
     }
 
-    /// List names, sorted.
+    /// Collection names, sorted.
     pub fn names(&self) -> Vec<String> {
         self.lists.keys().cloned().collect()
     }
 
-    /// Whether `name` holds `path`.
     pub fn contains(&self, name: &str, path: &Path) -> bool {
         self.lists.get(name).is_some_and(|l| l.iter().any(|p| p == path))
     }
 
-    /// Adds a ROM to a list (creating it); `false` when it was already there.
+    /// Adds a ROM to a collection (creating it); `false` when it was already there.
     pub fn add(&mut self, name: &str, path: &Path) -> bool {
         let list = self.lists.entry(clean_name(name)).or_default();
         if list.iter().any(|p| p == path) {
@@ -77,7 +171,7 @@ impl Lists {
         true
     }
 
-    /// Removes a ROM from a list; `false` when it was not there.
+    /// Removes a ROM from a collection; `false` when it was not there.
     pub fn remove(&mut self, name: &str, path: &Path) -> bool {
         let Some(list) = self.lists.get_mut(name) else { return false };
         let before = list.len();
@@ -86,44 +180,155 @@ impl Lists {
     }
 }
 
+/// Whether the custom collection `name` is shown (all of them until the setting exists).
+pub fn custom_enabled(settings: &SystemSettings, name: &str) -> bool {
+    settings.custom_collections.as_ref().is_none_or(|l| l.iter().any(|n| n == name))
+}
+
+/// Whether an automatic collection is shown.
+pub fn auto_enabled(settings: &SystemSettings, auto: Auto) -> bool {
+    match &settings.auto_collections {
+        Some(ids) => ids.iter().any(|i| i == auto.id()),
+        None => Auto::DEFAULT.contains(&auto),
+    }
+}
+
+fn flip(list: &mut Vec<String>, id: &str) {
+    match list.iter().position(|i| i == id) {
+        Some(p) => {
+            list.remove(p);
+        }
+        None => list.push(id.to_string()),
+    }
+}
+
+/// Shows or hides an automatic collection.
+pub fn toggle_auto(settings: &mut SystemSettings, auto: Auto) {
+    let mut ids: Vec<String> = Auto::ALL.into_iter().filter(|a| auto_enabled(settings, *a)).map(|a| a.id().to_string()).collect();
+    flip(&mut ids, auto.id());
+    settings.auto_collections = Some(ids);
+}
+
+/// Shows or hides a custom collection (`known`: every collection that exists).
+pub fn toggle_custom(settings: &mut SystemSettings, known: &[String], name: &str) {
+    let mut names: Vec<String> = known.iter().filter(|n| custom_enabled(settings, n)).cloned().collect();
+    flip(&mut names, name);
+    settings.custom_collections = Some(names);
+}
+
+/// Makes sure a collection is shown (a new one is, as in EmulationStation).
+pub fn enable_custom(settings: &mut SystemSettings, name: &str) {
+    if let Some(list) = settings.custom_collections.as_mut() {
+        if !list.iter().any(|n| n == name) {
+            list.push(name.to_string());
+        }
+    }
+}
+
+/// What decides which virtual systems exist.
+pub struct Options<'a> {
+    pub settings: &'a SystemSettings,
+    /// Retrobox integration on: groups come from its YAML.
+    pub retrobox: bool,
+    pub lists: &'a Lists,
+    /// Systems hidden by Retrobox's `ignore_systems`.
+    pub ignored: &'a [String],
+}
+
+impl Options<'_> {
+    /// Enabled automatic collections.
+    pub fn auto(&self) -> Vec<Auto> {
+        match &self.settings.auto_collections {
+            Some(ids) => ids.iter().filter_map(|i| Auto::from_id(i)).collect(),
+            None => Auto::DEFAULT.to_vec(),
+        }
+    }
+
+    /// Whether the custom collection `name` is shown.
+    pub fn custom_enabled(&self, name: &str) -> bool {
+        custom_enabled(self.settings, name)
+    }
+}
+
 fn virtual_system(id: String, fullname: String, games: Vec<Game>) -> System {
     System { id, fullname, def: None, path: PathBuf::new(), games, collection: true }
 }
 
-/// Console groups: every system of `members` that exists, merged and sorted by name.
-pub fn group_systems(real: &[System], groups: &BTreeMap<String, Vec<String>>) -> Vec<System> {
-    groups
-        .iter()
-        .filter_map(|(name, members)| {
-            let mut games: Vec<Game> = real.iter().filter(|s| !s.collection && members.contains(&s.id)).flat_map(|s| s.games.clone()).collect();
-            games.sort_by_key(|g| g.name.to_lowercase());
-            (!games.is_empty()).then(|| virtual_system(format!("{GROUP_PREFIX}{name}"), name.clone(), games))
-        })
-        .collect()
+/// A copy of `game` that remembers the system it is listed under.
+fn with_origin(game: &Game, system: &System) -> Game {
+    let mut g = game.clone();
+    if g.origin.is_none() {
+        g.origin = Some(Arc::new(Origin { id: system.id.clone(), def: system.def.clone() }));
+    }
+    g
 }
 
-/// Custom lists as systems, in list order; ROMs that no longer exist are skipped.
-pub fn list_systems(real: &[System], lists: &Lists) -> Vec<System> {
-    let by_path: HashMap<&Path, &Game> = real.iter().filter(|s| !s.collection).flat_map(|s| &s.games).map(|g| (g.path.as_path(), g)).collect();
-    lists
-        .lists
-        .iter()
-        .filter_map(|(name, paths)| {
-            let games: Vec<Game> = paths.iter().filter_map(|p| by_path.get(p.as_path()).map(|g| (*g).clone())).collect();
-            (!games.is_empty()).then(|| virtual_system(format!("{CUSTOM_PREFIX}{name}"), name.clone(), games))
-        })
-        .collect()
+/// Whether a system is a collection (automatic or custom) rather than a group or a real system.
+pub fn is_derived(system: &System) -> bool {
+    system.collection && (system.id.starts_with(CUSTOM_PREFIX) || system.id.starts_with(AUTO_PREFIX))
 }
 
-/// The real system a game lives in (the one whose folder is the longest prefix of its path).
-pub fn owner<'a>(systems: &'a [System], game: &Game) -> Option<&'a System> {
-    systems
-        .iter()
-        .filter(|s| !s.collection && !s.path.as_os_str().is_empty() && game.path.starts_with(&s.path))
-        .max_by_key(|s| s.path.as_os_str().len())
+/// Everything shown from a scan: real systems merged into their groups, then the enabled collections.
+pub fn compose(mut real: Vec<System>, o: &Options) -> Vec<System> {
+    real.retain(|s| !s.games.is_empty() && !o.ignored.contains(&s.id));
+    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+    for (i, s) in real.iter().enumerate() {
+        if let Some(g) = o.settings.group_of(&s.id, s.def.as_ref().and_then(|d| d.group.as_deref()), o.retrobox) {
+            groups.entry(g).or_default().push(i);
+        }
+    }
+    let mut merged = Vec::new();
+    let mut taken = HashSet::new();
+    for (group, members) in groups.into_iter().filter(|(_, m)| m.len() > 1) {
+        let mut games: Vec<Game> = members.iter().flat_map(|&i| { let sys = &real[i]; sys.games.iter().map(move |g| with_origin(g, sys)) }).collect();
+        games.sort_by_key(|g| g.name.to_lowercase());
+        let fullname = match o.settings.group_names.get(&group) {
+            Some(n) => n.clone(),
+            None => members.iter().map(|&i| &real[i]).find(|s| s.id == group).map_or(group.clone(), |s| s.fullname.clone()),
+        };
+        taken.extend(members);
+        merged.push(virtual_system(format!("{GROUP_PREFIX}{group}"), fullname, games));
+    }
+    let mut out: Vec<System> = real.into_iter().enumerate().filter(|(i, _)| !taken.contains(i)).map(|(_, s)| s).collect();
+    out.extend(merged);
+    derive(&mut out, o);
+    crate::scanner::sort_systems(&mut out, crate::scanner::SortKey::Name);
+    out
 }
 
-/// Name of the custom list a virtual system stands for.
+/// Rebuilds the automatic and custom collections inside `systems` (and drops the old ones).
+pub fn derive(systems: &mut Vec<System>, o: &Options) {
+    systems.retain(|s| !is_derived(s));
+    let mut seen = HashSet::new();
+    let games: Vec<Game> = systems.iter().flat_map(|s| s.games.iter().map(move |g| with_origin(g, s))).filter(|g| seen.insert(g.path.clone())).collect();
+    for auto in o.auto() {
+        let mut picked: Vec<Game> = games.iter().filter(|g| auto.accepts(g)).cloned().collect();
+        if auto == Auto::LastPlayed {
+            picked.sort_by(|a, b| stamp(b).cmp(stamp(a)));
+            picked.truncate(LAST_PLAYED_MAX);
+        }
+        if !picked.is_empty() {
+            systems.push(virtual_system(format!("{AUTO_PREFIX}{}", auto.id()), auto.label().to_string(), picked));
+        }
+    }
+    let by_path: HashMap<&Path, &Game> = games.iter().map(|g| (g.path.as_path(), g)).collect();
+    for (name, paths) in &o.lists.lists {
+        if !o.custom_enabled(name) {
+            continue;
+        }
+        let picked: Vec<Game> = paths.iter().filter_map(|p| by_path.get(p.as_path()).map(|g| (*g).clone())).collect();
+        if !picked.is_empty() {
+            systems.push(virtual_system(format!("{CUSTOM_PREFIX}{name}"), name.clone(), picked));
+        }
+    }
+    crate::scanner::sort_systems(systems, crate::scanner::SortKey::Name);
+}
+
+fn stamp(g: &Game) -> &str {
+    g.meta.as_ref().and_then(|m| m.lastplayed.as_deref()).unwrap_or("")
+}
+
+/// Name of the custom collection a virtual system stands for.
 pub fn list_name(system: &System) -> Option<&str> {
     system.id.strip_prefix(CUSTOM_PREFIX).filter(|_| system.collection)
 }
@@ -131,14 +336,19 @@ pub fn list_name(system: &System) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gamelist::GameEntry;
 
     fn game(path: &str) -> Game {
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
-        Game { name, path: PathBuf::from(path), image: None, thumbnail: None, marquee: None, favorite: false, meta: None }
+        Game { name, path: PathBuf::from(path), image: None, thumbnail: None, marquee: None, favorite: false, meta: None, origin: None }
     }
 
     fn real(id: &str, paths: &[&str]) -> System {
         System { id: id.into(), fullname: id.into(), def: None, path: PathBuf::from(format!("/roms/{id}")), games: paths.iter().map(|p| game(p)).collect(), collection: false }
+    }
+
+    fn opts<'a>(settings: &'a SystemSettings, lists: &'a Lists, ignored: &'a [String]) -> Options<'a> {
+        Options { settings, retrobox: false, lists, ignored }
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -147,34 +357,107 @@ mod tests {
         d
     }
 
-    #[test]
-    fn groups_merge_existing_members_only() {
-        let systems = [real("snes", &["/roms/snes/b.sfc"]), real("nes", &["/roms/nes/a.nes"]), real("psx", &["/roms/psx/c.cue"])];
-        let groups = BTreeMap::from([("Nintendo".to_string(), vec!["snes".to_string(), "nes".to_string(), "n64".to_string()]), ("Empty".to_string(), vec!["n64".to_string()])]);
-        let out = group_systems(&systems, &groups);
-        assert_eq!(out.len(), 1, "a group without games is not shown");
-        assert_eq!(out[0].id, "group-Nintendo");
-        assert!(out[0].collection);
-        let names: Vec<_> = out[0].games.iter().map(|g| g.name.as_str()).collect();
-        assert_eq!(names, ["a.nes", "b.sfc"]);
+    fn ids(v: &[System]) -> Vec<&str> {
+        v.iter().map(|s| s.id.as_str()).collect()
     }
 
     #[test]
-    fn lists_round_trip_and_skip_missing_roms() {
+    fn groups_merge_their_members_and_hide_them() {
+        let mut s = SystemSettings::default();
+        s.groups.insert("snes".into(), "nintendo".into());
+        s.groups.insert("nes".into(), "nintendo".into());
+        s.groups.insert("psx".into(), "sony".into());
+        s.group_names.insert("nintendo".into(), "Nintendo".into());
+        let out = compose(vec![real("snes", &["/roms/snes/b.sfc"]), real("nes", &["/roms/nes/a.nes"]), real("psx", &["/roms/psx/c.cue"])], &opts(&s, &Lists::default(), &[]));
+        assert_eq!(ids(&out), ["group-nintendo", "psx"], "a group of one system is not a group");
+        let group = &out[0];
+        assert_eq!(group.fullname, "Nintendo");
+        let names: Vec<_> = group.games.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["a.nes", "b.sfc"]);
+        assert_eq!(group.owner(&group.games[0]).id, "nes", "games launch with their own system");
+    }
+
+    #[test]
+    fn retrobox_groups_come_from_the_yaml_and_ungroup_opts_out() {
+        use crate::systems::{HardwareType, SystemInfo};
+        let info = |name: &str, group: &str| {
+            Arc::new(SystemInfo { name: name.into(), fullname: name.into(), manufacturer: String::new(), release_year: 0, hw: HardwareType::Console, extensions: vec![], emulators: vec![], group: Some(group.into()) })
+        };
+        let mk = |id: &str, p: &str| System { def: Some(info(id, "snes")), ..real(id, &[p]) };
+        let systems = || vec![mk("snes", "/roms/snes/a.sfc"), mk("sgb", "/roms/sgb/b.gb"), mk("satellaview", "/roms/satellaview/c.bs")];
+        let mut s = SystemSettings::default();
+        s.groups.insert("snes".into(), "ignored-in-retrobox".into());
+        let lists = Lists::default();
+        let o = Options { settings: &s, retrobox: true, lists: &lists, ignored: &[] };
+        let out = compose(systems(), &o);
+        assert_eq!(ids(&out), ["group-snes"]);
+        assert_eq!(out[0].fullname, "snes", "the member named like the group lends its name");
+        s.ungroup.insert("sgb".into());
+        let o = Options { settings: &s, retrobox: true, lists: &lists, ignored: &[] };
+        assert_eq!(ids(&compose(systems(), &o)), ["sgb", "group-snes"]);
+    }
+
+    #[test]
+    fn automatic_collections_follow_the_settings() {
+        let mut systems = vec![real("nes", &["/roms/nes/a.nes", "/roms/nes/b.nes", "/roms/nes/c.nes"])];
+        systems[0].games[0].favorite = true;
+        let meta = |played: Option<&str>, players: &str| Some(GameEntry { lastplayed: played.map(str::to_string), players: Some(players.into()), ..GameEntry::default() });
+        systems[0].games[1].meta = meta(Some("20260101T000000"), "1-4");
+        systems[0].games[2].meta = meta(Some("20260301T000000"), "1");
+        let mut s = SystemSettings { auto_collections: Some(vec!["all".into(), "lastplayed".into(), "neverplayed".into(), "4players".into(), "bogus".into()]), ..SystemSettings::default() };
+        let lists = Lists::default();
+        let out = compose(systems.clone(), &opts(&s, &lists, &[]));
+        assert_eq!(ids(&out), ["auto-4players", "auto-all", "auto-lastplayed", "nes", "auto-neverplayed"]);
+        let last = out.iter().find(|x| x.id == "auto-lastplayed").unwrap();
+        assert_eq!(last.games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["c.nes", "b.nes"], "newest first");
+        assert_eq!(out.iter().find(|x| x.id == "auto-neverplayed").unwrap().games.len(), 1);
+        s.auto_collections = None;
+        assert_eq!(ids(&compose(systems, &opts(&s, &lists, &[]))), ["auto-favorites", "auto-lastplayed", "nes"]);
+    }
+
+    #[test]
+    fn custom_collections_round_trip_in_the_es_format() {
         let dir = tmp("roundtrip");
-        let mut lists = Lists::default();
-        assert!(lists.add("Best", Path::new("/roms/nes/a.nes")));
-        assert!(!lists.add("Best", Path::new("/roms/nes/a.nes")), "no duplicates");
-        lists.add("Best", Path::new("/roms/gone.nes"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("custom-Best.cfg"), "# mine\n%ROMPATH%/nes/a.nes\n/roms/nes/gone.nes\n\n").unwrap();
+        std::fs::write(dir.join("custom-Other.cfg"), "/roms/nes/b.nes\n").unwrap();
+        std::fs::write(dir.join("notes.txt"), "ignored").unwrap();
+        let mut lists = Lists::load(&dir, Path::new("/roms"));
+        assert_eq!(lists.names(), ["Best", "Other"]);
+        assert!(lists.contains("Best", Path::new("/roms/nes/a.nes")), "%ROMPATH% is expanded");
+        assert!(lists.add("Best", Path::new("/roms/nes/b.nes")));
+        assert!(!lists.add("Best", Path::new("/roms/nes/b.nes")), "no duplicates");
         lists.save(&dir, "Best").unwrap();
-        let loaded = Lists::load(&dir);
-        assert_eq!(loaded, lists);
-        assert!(dir.join("custom-Best.cfg").exists());
-        let out = list_systems(&[real("nes", &["/roms/nes/a.nes"])], &loaded);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].games.len(), 1);
+        assert_eq!(std::fs::read_to_string(dir.join("custom-Best.cfg")).unwrap(), "/roms/nes/a.nes\n/roms/nes/gone.nes\n/roms/nes/b.nes\n");
+        let s = SystemSettings { auto_collections: Some(vec![]), custom_collections: Some(vec!["Best".into()]), ..SystemSettings::default() };
+        let out = compose(vec![real("nes", &["/roms/nes/a.nes", "/roms/nes/b.nes"])], &opts(&s, &lists, &[]));
+        assert_eq!(ids(&out), ["custom-Best", "nes"], "only enabled collections show; missing ROMs are skipped");
+        assert_eq!(out[0].games.len(), 2);
         assert_eq!(list_name(&out[0]), Some("Best"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignored_systems_do_not_feed_groups_or_collections() {
+        let s = SystemSettings { auto_collections: Some(vec!["all".into()]), ..SystemSettings::default() };
+        let ignored = ["psx".to_string()];
+        let out = compose(vec![real("nes", &["/roms/nes/a.nes"]), real("psx", &["/roms/psx/b.cue"])], &opts(&s, &Lists::default(), &ignored));
+        assert_eq!(ids(&out), ["auto-all", "nes"]);
+        assert_eq!(out[0].games.len(), 1);
+    }
+
+    #[test]
+    fn toggling_collections_writes_explicit_lists() {
+        let mut s = SystemSettings::default();
+        assert!(auto_enabled(&s, Auto::Favorites) && !auto_enabled(&s, Auto::All));
+        toggle_auto(&mut s, Auto::All);
+        toggle_auto(&mut s, Auto::Favorites);
+        assert_eq!(s.auto_collections, Some(vec!["all".to_string(), "lastplayed".to_string()]));
+        let known = ["a".to_string(), "b".to_string()];
+        toggle_custom(&mut s, &known, "a");
+        assert_eq!(s.custom_collections, Some(vec!["b".to_string()]));
+        enable_custom(&mut s, "c");
+        assert_eq!(s.custom_collections, Some(vec!["b".to_string(), "c".to_string()]));
     }
 
     #[test]
@@ -182,20 +465,18 @@ mod tests {
         let mut lists = Lists::default();
         lists.add("a/b", Path::new("/x"));
         assert_eq!(lists.names(), ["a_b"]);
-        assert!(lists.contains("a_b", Path::new("/x")));
         assert!(lists.remove("a_b", Path::new("/x")));
         assert!(!lists.remove("a_b", Path::new("/x")));
     }
 
     #[test]
-    fn owner_picks_the_real_system_folder() {
-        let systems = [real("nes", &[]), real("snes", &[])];
-        assert_eq!(owner(&systems, &game("/roms/snes/x.sfc")).map(|s| s.id.as_str()), Some("snes"));
-        assert!(owner(&systems, &game("/elsewhere/x")).is_none());
+    fn list_files_expand_home_and_skip_comments() {
+        let v = parse_list("# c\n~/r/a.nes\n/b\n", Path::new("/roms"), Some(Path::new("/home/me")));
+        assert_eq!(v, [PathBuf::from("/home/me/r/a.nes"), PathBuf::from("/b")]);
     }
 
     #[test]
-    fn list_files_ignore_comments() {
-        assert_eq!(parse_list("# c\n/a\n\n /b \n"), [PathBuf::from("/a"), PathBuf::from("/b")]);
+    fn player_ranges() {
+        assert!(supports_players("1-4", 2) && supports_players("2", 2) && !supports_players("1", 2) && !supports_players("x", 2));
     }
 }

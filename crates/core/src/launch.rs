@@ -1,6 +1,6 @@
 //! Building the command that launches a game. Pure: no process is spawned here.
 
-use crate::scanner::{Game, System};
+use crate::scanner::Game;
 use crate::systems::SystemInfo;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -144,11 +144,11 @@ fn esc(s: &str) -> String {
 }
 
 /// ES-style game info XML (`<gameList><game><tag>…`) read by Retrobox.
-pub fn game_info_xml(system: &System, game: &Game) -> String {
+pub fn game_info_xml(system: &str, game: &Game) -> String {
     let mut fields: Vec<(&str, String)> = vec![
         ("path", game.path.display().to_string()),
         ("name", game.name.clone()),
-        ("system", system.id.clone()),
+        ("system", system.to_string()),
     ];
     if let Some(m) = &game.meta {
         if let Some(v) = &m.desc {
@@ -320,9 +320,9 @@ mod tests {
 
     #[test]
     fn game_info_is_escaped() {
-        let g = Game { name: "A & B".into(), path: "/r/a.nes".into(), image: None, thumbnail: None, marquee: None, favorite: false, meta: None };
-        let s = System { id: "nes".into(), fullname: "NES".into(), def: None, path: PathBuf::new(), games: vec![], collection: false };
-        let x = game_info_xml(&s, &g);
+        let g = Game { name: "A & B".into(), path: "/r/a.nes".into(), image: None, thumbnail: None, marquee: None, favorite: false, meta: None, origin: None };
+        let s = crate::scanner::System { id: "nes".into(), fullname: "NES".into(), def: None, path: PathBuf::new(), games: vec![], collection: false };
+        let x = game_info_xml(&s.id, &g);
         assert!(x.contains("<name>A &amp; B</name>"));
         assert!(roxmltree::Document::parse(&x).is_ok());
     }

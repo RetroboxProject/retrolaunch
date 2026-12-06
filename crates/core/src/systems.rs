@@ -198,6 +198,8 @@ pub struct SystemInfo {
     /// Lowercase extensions without dot.
     pub extensions: Vec<String>,
     pub emulators: Vec<EmulatorInfo>,
+    /// Group the system belongs to (Retrobox YAML `group`).
+    pub group: Option<String>,
 }
 
 impl SystemInfo {
@@ -219,6 +221,7 @@ impl From<&SystemDef> for SystemInfo {
             hw: d.hw,
             extensions: d.extensions.iter().map(|e| (*e).into()).collect(),
             emulators: Vec::new(),
+            group: None,
         }
     }
 }

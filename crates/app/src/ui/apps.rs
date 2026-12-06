@@ -43,7 +43,7 @@ impl Ui {
         }
     }
 
-    fn replace_dialog(&mut self, g: &mut Gfx, screen: Rect, running: &str, target: &str) {
+    pub(super) fn replace_dialog(&mut self, g: &mut Gfx, screen: Rect, running: &str, target: &str) {
         let (k, c) = (self.k, self.theme.colors.clone());
         g.fill_rrect(screen, 0.0, Color::rgba(0, 0, 0, 120));
         let panel = Rect::from_center(screen.center(), (560.0 * k).min(screen.w - 40.0 * k), 200.0 * k);
