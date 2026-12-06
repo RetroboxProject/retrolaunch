@@ -140,6 +140,9 @@ impl Ui {
         if model.game_menu.is_some() {
             self.game_menu(g, screen, model);
         }
+        if let Some(p) = &model.prompt {
+            self.keyboard_dialog(g, screen, p.title(), &p.keyboard);
+        }
         if let Some(a) = &model.game_ask {
             self.replace_dialog(g, screen, &a.running, &a.game);
         }

@@ -19,6 +19,8 @@ use crate::launch;
 use crate::scanner::{sort_systems, Owner};
 use crate::services::{Capabilities, Reply, Request};
 use crate::settings::{self, Page};
+use crate::sysconfig::Flag;
+use crate::vkeyboard::{self, Keyboard};
 use crate::{AppsStyle, Button, Config, PowerAction, SortKey, System, ViewStyle};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,20 @@ pub enum MenuKind {
     Collections,
     /// Show or hide each system.
     SystemsDisplayed,
+    /// Merge or split the systems of each group.
+    GroupedSystems,
+    /// Pick the system the launcher opens on.
+    StartSystem,
+    /// Choose a letter of the game list to jump to.
+    Letters,
+    /// Other gamelist filters (favorites, genre, players).
+    FilterOther,
+    /// Ask before deleting the open custom collection.
+    ConfirmDelete,
+    /// Emulator and features of the game under the cursor.
+    AdvancedGame,
+    /// Emulator and features of the system under the cursor.
+    AdvancedSystem,
     /// Show or hide each automatic collection.
     AutoCollections,
     /// Show or hide each custom collection.
@@ -90,6 +106,21 @@ pub enum MenuAction {
     ToggleCollection(usize),
     /// Show or hide a system (needs a rescan).
     ToggleSystem(String),
+    /// Merge a system into, or take it out of, its group (needs a rescan).
+    ToggleGrouped(String),
+    SetStartSystem(Option<String>),
+    ToggleFlag(Flag),
+    /// Ask for the name of a new custom collection.
+    NewCollection,
+    /// Delete the custom collection being browsed (after asking).
+    DeleteCollection,
+    DeleteCollectionConfirmed,
+    TypeFilter,
+    ResetFilters,
+    ToggleFilterFavorites,
+    CycleFilterGenre,
+    CycleFilterPlayers,
+    JumpTo(char),
     /// Take the current game out of the custom list being browsed.
     RemoveFromList,
     Back,
@@ -110,6 +141,14 @@ pub enum MenuAction {
     CycleEmulator { per_game: bool },
     Power(PowerAction),
     Nothing,
+}
+
+fn yes_no(b: bool) -> &'static str {
+    if b {
+        "Yes"
+    } else {
+        "No"
+    }
 }
 
 fn on_off(b: bool) -> &'static str {
@@ -160,7 +199,17 @@ pub struct GamesView {
     pub cursor: usize,
     pub sort: GameSort,
     pub favorites_first: bool,
+    pub filter: games::Filter,
     pub order: Vec<usize>,
+}
+
+impl GamesView {
+    /// Recomputes `order`, keeping the cursor on the same game when it is still listed.
+    pub fn reorder(&mut self, sys: &System) {
+        let keep = self.order.get(self.cursor).copied();
+        self.order = games::order(sys, self.sort, self.favorites_first, &self.filter);
+        self.cursor = keep.and_then(|g| self.order.iter().position(|&i| i == g)).unwrap_or(0).min(self.order.len().saturating_sub(1));
+    }
 }
 
 /// Click/touch target, computed by the renderer (hit-testing).
@@ -214,6 +263,10 @@ pub enum Effect {
     /// Swap the player slots `a` and `b` (indices in player order).
     SwapPlayers { a: usize, b: usize },
     SaveConfig,
+    /// Create an empty custom collection with this name.
+    CreateCollection(String),
+    /// Delete a custom collection and its file.
+    DeleteCollection(String),
     /// Write the favorite flag of a game to its `gamelist.xml`.
     SetFavorite { path: std::path::PathBuf, favorite: bool },
     /// The user agreed to close the open application and start this game.
@@ -238,6 +291,30 @@ pub struct Place {
     pub game: Option<std::path::PathBuf>,
     pub sort: GameSort,
     pub favorites_first: bool,
+    pub filter: games::Filter,
+}
+
+/// What a typed name is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptKind {
+    NewCollection,
+    FilterText,
+}
+
+/// A text box with the on-screen keyboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub keyboard: Keyboard,
+}
+
+impl Prompt {
+    pub fn title(&self) -> &'static str {
+        match self.kind {
+            PromptKind::NewCollection => "NEW COLLECTION NAME",
+            PromptKind::FilterText => "FILTER GAMELIST BY TEXT",
+        }
+    }
 }
 
 /// Question shown when a game is launched while an application is open.
@@ -328,6 +405,8 @@ pub struct Model {
     pub features_available: bool,
     /// Pending "close the open application first?" question for a game.
     pub game_ask: Option<GameAsk>,
+    /// Name being typed with the on-screen keyboard.
+    pub prompt: Option<Prompt>,
     /// The menu opened by holding A on a game.
     pub game_menu: Option<GameMenu>,
     /// The custom collections that exist (the app keeps this current).
@@ -369,6 +448,7 @@ impl Default for Model {
             features: None,
             features_available: false,
             game_ask: None,
+            prompt: None,
             game_menu: None,
             lists: collections::Lists::default(),
             apps: None,
@@ -401,12 +481,12 @@ impl Model {
         let v = self.games.as_ref()?;
         let sys = systems.get(v.system)?;
         let game = v.order.get(v.cursor).and_then(|&i| sys.games.get(i)).map(|g| g.path.clone());
-        Some(Place { system_id: sys.id.clone(), game, sort: v.sort, favorites_first: v.favorites_first })
+        Some(Place { system_id: sys.id.clone(), game, sort: v.sort, favorites_first: v.favorites_first, filter: v.filter.clone() })
     }
 
     /// Nothing is open on top of the lists (no menu, settings, players, apps or features page).
     pub fn is_idle(&self) -> bool {
-        self.menus.is_empty() && self.settings.is_none() && self.players.is_none() && self.apps.is_none() && self.features.is_none()
+        self.menus.is_empty() && self.prompt.is_none() && self.settings.is_none() && self.players.is_none() && self.apps.is_none() && self.features.is_none()
     }
 
     /// After a refresh: back to the same system and game when they still exist
@@ -421,13 +501,24 @@ impl Model {
         }
         let Some(p) = place else { return };
         let Some(system) = systems.iter().position(|s| s.id == p.system_id) else { return };
-        let order = games::order(&systems[system], p.sort, p.favorites_first);
+        let order = games::order(&systems[system], p.sort, p.favorites_first, &p.filter);
         let cursor = p.game.and_then(|path| order.iter().position(|&i| systems[system].games[i].path == path)).unwrap_or(0);
-        self.games = Some(GamesView { system, system_id: p.system_id, cursor, sort: p.sort, favorites_first: p.favorites_first, order });
+        self.games = Some(GamesView { system, system_id: p.system_id, cursor, sort: p.sort, favorites_first: p.favorites_first, filter: p.filter, order });
     }
 
     fn systems_id_at(&self, systems: &[System]) -> Option<String> {
         systems.get(self.system_cursor).map(|s| s.id.clone())
+    }
+
+    /// Opens on the system chosen in the collections settings (once, after the first scan).
+    pub fn start_on(&mut self, systems: &[System], settings: &crate::sysconfig::SystemSettings) {
+        let Some(i) = settings.start_system.as_ref().and_then(|id| systems.iter().position(|s| &s.id == id)) else { return };
+        self.tab = Tab::Gaming;
+        self.focus = Focus::Content;
+        self.system_cursor = i;
+        if settings.flag(Flag::StartOnGamelist) {
+            self.enter_system(i, systems);
+        }
     }
 
     /// After rescanning the library the indices are no longer valid.
@@ -447,6 +538,10 @@ impl Model {
                 Button::B => {}
                 _ => self.game_ask = Some(ask),
             }
+            return fx;
+        }
+        if self.prompt.is_some() {
+            self.handle_prompt(b, ctx, &mut fx);
             return fx;
         }
         if self.game_menu.is_some() {
@@ -562,6 +657,15 @@ impl Model {
                 self.players = None;
                 return vec![Effect::ConfigureKeyboard];
             }
+            Hit::Key(row, col) if self.prompt.is_some() => {
+                let mut fx = Vec::new();
+                if let Some(p) = self.prompt.as_mut() {
+                    p.keyboard.focus(row, col);
+                    let out = p.keyboard.activate();
+                    self.prompt_outcome(out, ctx, &mut fx);
+                }
+                return fx;
+            }
             Hit::Key(row, col) if self.features.is_some() => {
                 let out = self.features.as_mut().map(|v| v.key_pointer(row, col)).unwrap_or(featuresview::Outcome::Nothing);
                 let mut fx = Vec::new();
@@ -610,6 +714,9 @@ impl Model {
 
     /// Typed text (physical keyboard) for the on-screen keyboard.
     pub fn type_text(&mut self, text: &str) {
+        if let Some(p) = self.prompt.as_mut() {
+            p.keyboard.type_str(text);
+        }
         if let Some(v) = self.features.as_mut() {
             v.type_text(text);
         }
@@ -619,6 +726,9 @@ impl Model {
     }
 
     pub fn backspace(&mut self) {
+        if let Some(p) = self.prompt.as_mut() {
+            p.keyboard.backspace();
+        }
         if let Some(v) = self.features.as_mut() {
             v.backspace();
         }
@@ -802,7 +912,7 @@ impl Model {
             Button::PageUp | Button::PageDown | Button::B => self.tab = Tab::Dashboard,
             Button::Down => self.focus = Focus::Dock(0),
             Button::Select => self.menus.push(MenuState { kind: MenuKind::SystemSort, cursor: 0 }),
-            Button::A => self.enter_system(self.system_cursor, ctx),
+            Button::A => self.enter_system(self.system_cursor, ctx.systems),
             Button::X => {
                 self.system_cursor = (ctx.seed as usize) % n;
             }
@@ -810,8 +920,8 @@ impl Model {
         }
     }
 
-    fn enter_system(&mut self, idx: usize, ctx: &Ctx) {
-        let Some(sys) = ctx.systems.get(idx) else { return };
+    fn enter_system(&mut self, idx: usize, systems: &[System]) {
+        let Some(sys) = systems.get(idx) else { return };
         let (sort, fav) = self.games.as_ref().map_or((GameSort::Name, true), |g| (g.sort, g.favorites_first));
         self.system_cursor = idx;
         self.games = Some(GamesView {
@@ -820,7 +930,8 @@ impl Model {
             cursor: 0,
             sort,
             favorites_first: fav,
-            order: games::order(sys, sort, fav),
+            filter: games::Filter::default(),
+            order: games::order(sys, sort, fav, &games::Filter::default()),
         });
     }
 
@@ -848,14 +959,14 @@ impl Model {
                     view.cursor = clamp(cur as isize + d);
                 } else {
                     let next = wrap(sys_idx, d, n_sys);
-                    self.enter_system(next, ctx);
+                    self.enter_system(next, ctx.systems);
                 }
             }
             Button::PageUp | Button::PageDown => {
                 let d = if b == Button::PageDown { 1 } else { -1 };
                 if grid {
                     let next = wrap(sys_idx, d, n_sys);
-                    self.enter_system(next, ctx);
+                    self.enter_system(next, ctx.systems);
                 } else {
                     view.cursor = clamp(cur as isize + d * 10);
                 }
@@ -872,6 +983,14 @@ impl Model {
                 self.games = None;
             }
             Button::Select => self.menus.push(MenuState { kind: MenuKind::GameOptions, cursor: 0 }),
+            // Short X is EmulationStation's save-state screen, which does not exist here yet.
+            Button::X => fx.push(Effect::Toast("NOT AVAILABLE YET".into())),
+            // Short Y is its quick search: filter the list by typing.
+            Button::Y => {
+                let mut keyboard = Keyboard::new(false);
+                keyboard.text = view.filter.text.clone();
+                self.prompt = Some(Prompt { kind: PromptKind::FilterText, keyboard });
+            }
             _ => {}
         }
     }
@@ -890,10 +1009,11 @@ impl Model {
             && self.players.is_none()
             && self.apps.is_none()
             && self.game_ask.is_none()
+            && self.prompt.is_none()
     }
 
     /// `b` was held long enough on the game list: A opens the game menu, X toggles the
-    /// favorite and Y jumps to a random game, as in EmulationStation.
+    /// favorite, Y jumps to a random game and Select toggles the favorites filter, as in EmulationStation.
     pub fn long_press(&mut self, b: Button, ctx: &mut Ctx) -> Vec<Effect> {
         let mut fx = Vec::new();
         if !self.wants_hold(b) {
@@ -907,6 +1027,7 @@ impl Model {
                     v.cursor = (ctx.seed as usize) % v.order.len();
                 }
             }
+            Button::Select => self.edit_filter(ctx, |f| f.favorites_only ^= true),
             _ => {}
         }
         fx
@@ -927,7 +1048,7 @@ impl Model {
             }
         }
         let sys = &ctx.systems[sys_idx];
-        view.order = games::order(sys, view.sort, view.favorites_first);
+        view.order = games::order(sys, view.sort, view.favorites_first, &view.filter);
         view.cursor = view.order.iter().position(|&i| i == g).unwrap_or(0);
         fx.push(Effect::SetFavorite { path, favorite: fav });
     }
@@ -965,7 +1086,7 @@ impl Model {
             favorite: game.favorite,
             collections: self.collection_states(ctx.config, &game.path),
             in_collection: collections::list_name(sys).map(str::to_string),
-            has_features: self.features_available,
+            has_features: self.features_available || ctx.retrobox_available,
         };
         self.game_menu = Some(GameMenu::build(&facts));
     }
@@ -1019,7 +1140,7 @@ impl Model {
             }
             GameAction::Advanced => {
                 self.game_menu = None;
-                fx.push(Effect::OpenFeatures(FeatureTarget::Game { system, game: index }));
+                self.menus.push(MenuState { kind: MenuKind::AdvancedGame, cursor: 0 });
             }
             GameAction::FindSimilar | GameAction::DeleteGame | GameAction::Scrape | GameAction::EditMetadata | GameAction::ViewVideo | GameAction::ViewMedia => {
                 fx.push(Effect::Toast("NOT AVAILABLE YET".into()));
@@ -1031,6 +1152,13 @@ impl Model {
 
     pub fn menu_title(kind: MenuKind) -> String {
         match kind {
+            MenuKind::GroupedSystems => "GROUPED SYSTEMS".into(),
+            MenuKind::StartSystem => "START ON SYSTEM".into(),
+            MenuKind::Letters => "JUMP TO LETTER".into(),
+            MenuKind::FilterOther => "OTHER FILTERS".into(),
+            MenuKind::ConfirmDelete => "DELETE COLLECTION?".into(),
+            MenuKind::AdvancedGame => "ADVANCED GAME OPTIONS".into(),
+            MenuKind::AdvancedSystem => "ADVANCED SYSTEM OPTIONS".into(),
             MenuKind::Main => "MAIN MENU".into(),
             MenuKind::GameOptions => "OPTIONS".into(),
             MenuKind::Settings => "SETTINGS".into(),
@@ -1082,55 +1210,80 @@ impl Model {
             }
             MenuKind::GameOptions => {
                 let g = self.games.as_ref();
-                let mut v = vec![
-                    MenuItem::new("Select random game", RandomGame).under("NAVIGATION"),
-                    MenuItem::new("Jump to next letter", NextLetter),
-                    MenuItem::with("Sort games by", g.map_or("", |g| g.sort.label()), CycleGameSort),
-                    MenuItem::with(
-                        "Favorites first",
-                        if g.is_none_or(|g| g.favorites_first) { "Yes" } else { "No" },
-                        ToggleFavoritesFirst,
-                    ),
+                let listed = g.and_then(|v| env.systems.get(v.system));
+                let mut v = Vec::new();
+                if g.is_some_and(|g| g.filter.is_active()) {
+                    v.push(MenuItem::new("Reset filters", ResetFilters).under("NAVIGATION"));
+                }
+                let text = g.map(|g| g.filter.text.clone()).unwrap_or_default();
+                v.push(MenuItem::with("Filter gamelist by text", if text.is_empty() { "-".to_string() } else { text }, TypeFilter));
+                v.push(MenuItem::new("Other filters", Open(MenuKind::FilterOther)));
+                v.push(MenuItem::new("Select random game", RandomGame));
+                v.push(MenuItem::new("Jump to letter", Open(MenuKind::Letters)));
+                v.push(MenuItem::with("Sort games by", g.map_or("", |g| g.sort.label()), CycleGameSort));
+                v.push(MenuItem::with("Favorites first", yes_no(g.is_none_or(|g| g.favorites_first)), ToggleFavoritesFirst));
+                if let Some(first) = v.first_mut().filter(|f| f.section.is_none()) {
+                    first.section = Some("NAVIGATION");
+                }
+                if listed.and_then(collections::list_name).is_some() {
+                    v.push(MenuItem::new("Delete collection", DeleteCollection).under("COLLECTION"));
+                }
+                v.push(
                     MenuItem::with(
                         "Gamelist view style",
                         g.map_or(config.gamelist_view, |g| Model::view_style(config, &g.system_id)).label(),
                         CycleViewStyle,
                     )
                     .under("VIEW OPTIONS"),
-                ];
-                if let Some((sys, rom)) = env.retrobox.then(|| self.current_rom(env.systems)).flatten() {
-                    if sys.def.is_some_and(|d| !d.emulators.is_empty()) {
-                        let show = |k: String| {
-                            env.config.systems.emulators.get(&k).cloned().unwrap_or_else(|| "Default".into())
-                        };
-                        v.push(MenuItem::with("Emulator (this system)", show(sys.id.to_string()), CycleEmulator { per_game: false }));
-                        v.push(MenuItem::with(
-                            "Emulator (this game)",
-                            show(launch::game_key(sys.id, rom)),
-                            CycleEmulator { per_game: true },
-                        ));
-                    }
-                }
-                if let Some(listed) = self.games.as_ref().and_then(|v| env.systems.get(v.system)) {
-                    if collections::list_name(listed).is_some() {
-                        v.push(MenuItem::new("Remove from this collection", RemoveFromList));
+                );
+                let mut options = Vec::new();
+                if let Some(sys) = listed {
+                    if collections::list_name(sys).is_some() {
+                        options.push(MenuItem::new("Remove from this collection", RemoveFromList));
                     } else {
-                        v.push(MenuItem::new("Add to collection...", Open(MenuKind::AddToList)));
+                        options.push(MenuItem::new("Add to collection...", Open(MenuKind::AddToList)));
                     }
                 }
-                if let (true, Some(view)) = (self.features_available, g) {
-                    if let Some(&game) = view.order.get(view.cursor) {
-                        if env.systems.get(view.system).is_some_and(|s| !s.collection) {
-                            v.push(MenuItem::new("Features (this system)", OpenFeatures(FeatureTarget::System(view.system))));
-                        }
-                        v.push(MenuItem::new("Features (this game)", OpenFeatures(FeatureTarget::Game { system: view.system, game })));
-                    }
+                if !self.advanced_system(env).is_empty() {
+                    options.push(MenuItem::new("Advanced system options", Open(MenuKind::AdvancedSystem)));
                 }
-                if let Some(first) = v.get_mut(3) {
+                if let Some(first) = options.first_mut() {
                     first.section = Some("OPTIONS");
+                }
+                v.extend(options);
+                v
+            }
+            MenuKind::AdvancedSystem => self.advanced_system(env),
+            MenuKind::AdvancedGame => {
+                let mut v = Vec::new();
+                if let Some((sys, rom)) = self.emulator_context(env) {
+                    let current = env.config.systems.emulators.get(&launch::game_key(sys.id, rom)).cloned().unwrap_or_else(|| "Default".into());
+                    v.push(MenuItem::with("Emulator", current, CycleEmulator { per_game: true }));
+                }
+                if let (true, Some(view)) = (self.features_available, self.games.as_ref()) {
+                    if let Some(&game) = view.order.get(view.cursor) {
+                        v.push(MenuItem::new("Features", OpenFeatures(FeatureTarget::Game { system: view.system, game })));
+                    }
                 }
                 v
             }
+            MenuKind::Letters => {
+                let letters = self.letters(env.systems);
+                if letters.is_empty() {
+                    vec![MenuItem::new("No games", Nothing)]
+                } else {
+                    letters.into_iter().map(|c| MenuItem::new(c.to_string(), JumpTo(c))).collect()
+                }
+            }
+            MenuKind::FilterOther => {
+                let f = self.games.as_ref().map(|g| g.filter.clone()).unwrap_or_default();
+                vec![
+                    MenuItem::with("Favorites only", yes_no(f.favorites_only), ToggleFilterFavorites),
+                    MenuItem::with("Genre", f.genre.unwrap_or_else(|| "All".into()), CycleFilterGenre),
+                    MenuItem::with("Players", f.players.unwrap_or_else(|| "All".into()), CycleFilterPlayers),
+                ]
+            }
+            MenuKind::ConfirmDelete => vec![MenuItem::new("Yes, delete it", DeleteCollectionConfirmed), MenuItem::new("Cancel", Back)],
             MenuKind::SystemSort => SortKey::ALL
                 .iter()
                 .map(|k| MenuItem::new(k.label(), SetSystemSort(*k)))
@@ -1146,13 +1299,47 @@ impl Model {
                     })
                     .collect()
             }
-            MenuKind::Collections => vec![
-                MenuItem::new("Automatic game collections", Open(MenuKind::AutoCollections)).under("COLLECTIONS"),
-                MenuItem::new("Custom game collections", Open(MenuKind::CustomCollections)),
-                MenuItem::new("Systems displayed", Open(MenuKind::SystemsDisplayed)).under("SYSTEMS"),
-                MenuItem::new("Sort systems", Open(MenuKind::SystemSort)),
-                MenuItem::new("Refresh game lists", Rescan).under("GAME LISTS"),
-            ],
+            MenuKind::Collections => {
+                let s = &config.systems;
+                let start = s.start_system.as_ref().and_then(|id| env.systems.iter().find(|x| &x.id == id)).map_or("None".to_string(), |x| x.fullname.clone());
+                let mut v = vec![
+                    MenuItem::new("Automatic game collections", Open(MenuKind::AutoCollections)).under("COLLECTIONS"),
+                    MenuItem::new("Custom game collections", Open(MenuKind::CustomCollections)),
+                    MenuItem::new("Create new collection", NewCollection),
+                    MenuItem::new("Systems displayed", Open(MenuKind::SystemsDisplayed)).under("SYSTEMS"),
+                    MenuItem::new("Grouped systems", Open(MenuKind::GroupedSystems)),
+                    MenuItem::new("Sort systems", Open(MenuKind::SystemSort)),
+                    MenuItem::with("Start on system", start, Open(MenuKind::StartSystem)),
+                ];
+                v.extend(Flag::ALL.into_iter().map(|f| MenuItem::with(f.label(), on_off(s.flag(f)), ToggleFlag(f))));
+                v.push(MenuItem::new("Refresh game lists", Rescan).under("GAME LISTS"));
+                v
+            }
+            MenuKind::StartSystem => {
+                let mut v = vec![MenuItem::new("None", SetStartSystem(None))];
+                v.extend(env.systems.iter().map(|x| MenuItem::new(x.fullname.clone(), SetStartSystem(Some(x.id.clone())))));
+                v
+            }
+            MenuKind::GroupedSystems => {
+                let mut members: Vec<(String, String, bool)> = Vec::new();
+                for sys in env.systems.iter().filter(|s| s.id.starts_with("group-")) {
+                    for g in &sys.games {
+                        if let Some(o) = &g.origin {
+                            if !members.iter().any(|(id, ..)| *id == o.id) {
+                                members.push((o.id.clone(), o.def.as_ref().map_or(o.id.clone(), |d| d.fullname.clone()), true));
+                            }
+                        }
+                    }
+                }
+                let split: Vec<_> = config.systems.ungroup.iter().filter(|id| !members.iter().any(|(m, ..)| m == *id)).map(|id| (id.clone(), id.clone(), false)).collect();
+                members.extend(split);
+                members.sort_by_key(|(_, name, _)| name.to_lowercase());
+                if members.is_empty() {
+                    vec![MenuItem::new("No grouped systems", Nothing)]
+                } else {
+                    members.into_iter().map(|(id, name, grouped)| MenuItem::with(name, on_off(grouped), ToggleGrouped(id))).collect()
+                }
+            }
             MenuKind::SystemsDisplayed => {
                 let mut ids: Vec<(String, String)> = env.systems.iter().filter(|s| !s.collection).map(|s| (s.id.clone(), s.fullname.clone())).collect();
                 let missing: Vec<_> = config.systems.hidden.iter().filter(|h| !ids.iter().any(|(i, _)| i == *h)).map(|h| (h.clone(), h.clone())).collect();
@@ -1180,6 +1367,42 @@ impl Model {
                 MenuItem::new("Cancel", Back),
             ],
         }
+    }
+
+    /// System and ROM whose emulator can be chosen (Retrobox integration, system with emulators).
+    fn emulator_context<'s>(&self, env: &MenuEnv<'s>) -> Option<(Owner<'s>, &'s std::path::Path)> {
+        let (sys, rom) = env.retrobox.then(|| self.current_rom(env.systems)).flatten()?;
+        sys.def.is_some_and(|d| !d.emulators.is_empty()).then_some((sys, rom))
+    }
+
+    /// Rows of "advanced system options": the emulator of the system and its features.
+    fn advanced_system(&self, env: &MenuEnv) -> Vec<MenuItem> {
+        let mut v = Vec::new();
+        if let Some((sys, _)) = self.emulator_context(env) {
+            let current = env.config.systems.emulators.get(sys.id).cloned().unwrap_or_else(|| "Default".into());
+            v.push(MenuItem::with("Emulator", current, MenuAction::CycleEmulator { per_game: false }));
+        }
+        if let (true, Some(view)) = (self.features_available, self.games.as_ref()) {
+            if env.systems.get(view.system).is_some_and(|s| !s.collection) {
+                v.push(MenuItem::new("Features", MenuAction::OpenFeatures(FeatureTarget::System(view.system))));
+            }
+        }
+        v
+    }
+
+    /// Initials present in the game list, in list order.
+    fn letters(&self, systems: &[System]) -> Vec<char> {
+        let Some(v) = &self.games else { return Vec::new() };
+        let Some(sys) = systems.get(v.system) else { return Vec::new() };
+        let mut out: Vec<char> = Vec::new();
+        for &i in &v.order {
+            let c = games::initial(&sys.games[i].name);
+            if !out.contains(&c) {
+                out.push(c);
+            }
+        }
+        out.sort_unstable();
+        out
     }
 
     fn handle_menu(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
@@ -1224,6 +1447,40 @@ impl Model {
         names
     }
 
+    /// Changes the gamelist filter and rebuilds the list.
+    fn edit_filter(&mut self, ctx: &Ctx, change: impl FnOnce(&mut games::Filter)) {
+        if let Some(v) = self.games.as_mut() {
+            change(&mut v.filter);
+            if let Some(sys) = ctx.systems.get(v.system) {
+                v.reorder(sys);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------- prompt
+
+    fn handle_prompt(&mut self, b: Button, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
+        let Some(p) = self.prompt.as_mut() else { return };
+        let out = p.keyboard.press(b);
+        self.prompt_outcome(out, ctx, fx);
+    }
+
+    fn prompt_outcome(&mut self, out: vkeyboard::Outcome, ctx: &Ctx, fx: &mut Vec<Effect>) {
+        match out {
+            vkeyboard::Outcome::Editing => {}
+            vkeyboard::Outcome::Cancelled => self.prompt = None,
+            vkeyboard::Outcome::Done => {
+                let Some(p) = self.prompt.take() else { return };
+                let text = p.keyboard.text.trim().to_string();
+                match p.kind {
+                    PromptKind::NewCollection if !text.is_empty() => fx.push(Effect::CreateCollection(text)),
+                    PromptKind::NewCollection => {}
+                    PromptKind::FilterText => self.edit_filter(ctx, |f| f.text = text),
+                }
+            }
+        }
+    }
+
     fn apply(&mut self, action: MenuAction, ctx: &mut Ctx, fx: &mut Vec<Effect>) {
         match action {
             MenuAction::Open(kind) => self.menus.push(MenuState { kind, cursor: 0 }),
@@ -1251,6 +1508,67 @@ impl Model {
                     collections::toggle_custom(&mut ctx.config.systems, &self.lists.names(), name);
                 }
                 fx.extend([Effect::SaveConfig, Effect::RefreshCollections]);
+            }
+            MenuAction::ToggleGrouped(id) => {
+                if !ctx.config.systems.ungroup.remove(&id) {
+                    ctx.config.systems.ungroup.insert(id);
+                }
+                fx.extend([Effect::SaveConfig, Effect::Rescan]);
+            }
+            MenuAction::SetStartSystem(id) => {
+                ctx.config.systems.start_system = id;
+                self.menus.pop();
+                fx.push(Effect::SaveConfig);
+            }
+            MenuAction::ToggleFlag(f) => {
+                ctx.config.systems.toggle_flag(f);
+                fx.push(Effect::SaveConfig);
+                // These change what a scan builds.
+                if matches!(f, Flag::ShowEmpty | Flag::SingleGroups | Flag::HiddenGames) {
+                    fx.push(Effect::Rescan);
+                }
+            }
+            MenuAction::NewCollection => {
+                self.menus.clear();
+                self.prompt = Some(Prompt { kind: PromptKind::NewCollection, keyboard: Keyboard::new(false) });
+            }
+            MenuAction::DeleteCollection => self.menus.push(MenuState { kind: MenuKind::ConfirmDelete, cursor: 1 }),
+            MenuAction::DeleteCollectionConfirmed => {
+                let name = self.games.as_ref().and_then(|v| ctx.systems.get(v.system)).and_then(collections::list_name).map(str::to_string);
+                self.menus.clear();
+                if let Some(name) = name {
+                    fx.push(Effect::DeleteCollection(name));
+                }
+            }
+            MenuAction::TypeFilter => {
+                self.menus.clear();
+                let mut keyboard = Keyboard::new(false);
+                if let Some(v) = &self.games {
+                    keyboard.text = v.filter.text.clone();
+                }
+                self.prompt = Some(Prompt { kind: PromptKind::FilterText, keyboard });
+            }
+            MenuAction::ResetFilters => {
+                self.menus.clear();
+                self.edit_filter(ctx, |f| *f = games::Filter::default());
+            }
+            MenuAction::ToggleFilterFavorites => self.edit_filter(ctx, |f| f.favorites_only ^= true),
+            MenuAction::CycleFilterGenre | MenuAction::CycleFilterPlayers => {
+                let genre = action == MenuAction::CycleFilterGenre;
+                let Some(sys) = self.games.as_ref().and_then(|v| ctx.systems.get(v.system)) else { return };
+                let choices = if genre { games::values(sys, |m| m.genre.as_ref()) } else { games::values(sys, |m| m.players.as_ref()) };
+                self.edit_filter(ctx, |f| {
+                    let slot = if genre { &mut f.genre } else { &mut f.players };
+                    *slot = games::next_choice(slot, &choices);
+                });
+            }
+            MenuAction::JumpTo(letter) => {
+                self.menus.clear();
+                if let Some(v) = self.games.as_mut() {
+                    if let Some(sys) = ctx.systems.get(v.system) {
+                        v.cursor = v.order.iter().position(|&i| games::initial(&sys.games[i].name) == letter).unwrap_or(v.cursor);
+                    }
+                }
             }
             MenuAction::ToggleSystem(id) => {
                 if !ctx.config.systems.hidden.remove(&id) {
@@ -1319,9 +1637,7 @@ impl Model {
                     } else {
                         v.favorites_first ^= true;
                     }
-                    let keep = v.order.get(v.cursor).copied();
-                    v.order = games::order(&ctx.systems[v.system], v.sort, v.favorites_first);
-                    v.cursor = keep.and_then(|g| v.order.iter().position(|&i| i == g)).unwrap_or(0);
+                    v.reorder(&ctx.systems[v.system]);
                 }
             }
             MenuAction::SetSystemSort(k) => {
@@ -1463,7 +1779,7 @@ mod tests {
     #[test]
     fn options_menu_adds_the_game_to_a_list() {
         let mut f = Fx::new();
-        f.press(&[PageDown, A, Down, Select, Down, Down, Down, Down, Down, A]);
+        f.press(&[PageDown, A, Down, Select, Down, Down, Down, Down, Down, Down, Down, A]);
         assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::AddToList));
         let fx = f.press(&[A]);
         assert_eq!(fx, vec![Effect::AddToList { name: collections::DEFAULT_LIST.into(), path: PathBuf::from("Ab") }]);
@@ -1557,7 +1873,10 @@ mod tests {
     fn x_and_y_held_follow_emulationstation() {
         let mut f = Fx::new();
         f.press(&[PageDown, A]);
-        assert!(f.press(&[X, Y]).is_empty(), "short X and Y do nothing here yet");
+        assert_eq!(f.press(&[X]), vec![Effect::Toast("NOT AVAILABLE YET".into())], "save states are not here yet");
+        f.press(&[Y]); // quick search
+        assert!(f.model.prompt.is_some());
+        f.press(&[B]);
         f.long(Y);
         assert_eq!(f.model.games.as_ref().unwrap().cursor, 1, "seed 1 → second game");
     }
@@ -1601,7 +1920,7 @@ mod tests {
     #[test]
     fn options_menu_jumps_to_a_random_game() {
         let mut f = Fx::new();
-        f.press(&[PageDown, A, Select, A]); // Select random game (seed 1)
+        f.press(&[PageDown, A, Select, Down, Down, A]); // Select random game (seed 1)
         assert!(f.model.menus.is_empty());
         assert_eq!(f.model.games.as_ref().unwrap().cursor, 1);
     }
@@ -1609,7 +1928,7 @@ mod tests {
     #[test]
     fn hiding_a_system_saves_and_rescans() {
         let mut f = Fx::new();
-        f.press(&[Start, Down, Down, A, Down, Down, A]); // Collections and game lists → Systems displayed
+        f.press(&[Start, Down, Down, A, Down, Down, Down, A]); // Collections and game lists → Systems displayed
         assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::SystemsDisplayed));
         let fx = f.press(&[A]);
         assert_eq!(fx, vec![Effect::SaveConfig, Effect::Rescan]);
@@ -1618,10 +1937,106 @@ mod tests {
         assert!(f.config.systems.hidden.is_empty());
     }
 
+    fn type_into_prompt(f: &mut Fx, text: &str) {
+        f.model.type_text(text);
+        f.press(&[Start]); // OK
+    }
+
+    #[test]
+    fn quick_search_filters_the_list() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A, Y]);
+        assert_eq!(f.model.prompt.as_ref().map(|p| p.kind), Some(PromptKind::FilterText));
+        type_into_prompt(&mut f, "ab");
+        assert!(f.model.prompt.is_none());
+        let v = f.model.games.as_ref().unwrap();
+        assert_eq!(v.order.len(), 1);
+        assert!(v.filter.is_active());
+        // Options offer to reset it.
+        f.press(&[Select, A]);
+        assert!(!f.model.games.as_ref().unwrap().filter.is_active());
+        assert_eq!(f.model.games.as_ref().unwrap().order.len(), 3);
+    }
+
+    #[test]
+    fn holding_select_toggles_the_favorites_filter() {
+        let mut f = Fx::new();
+        f.systems[0].games[1].favorite = true;
+        f.press(&[PageDown, A]);
+        f.long(Select);
+        assert_eq!(f.model.games.as_ref().unwrap().order.len(), 1);
+        f.long(Select);
+        assert_eq!(f.model.games.as_ref().unwrap().order.len(), 3);
+    }
+
+    #[test]
+    fn new_collection_asks_for_a_name() {
+        let mut f = Fx::new();
+        f.press(&[Start, Down, Down, A, Down, Down, A]); // Collections → Create new collection
+        assert_eq!(f.model.prompt.as_ref().map(|p| p.kind), Some(PromptKind::NewCollection));
+        f.model.type_text("Best");
+        let fx = f.press(&[Start]);
+        assert_eq!(fx, vec![Effect::CreateCollection("Best".into())]);
+        // Cancelling creates nothing.
+        f.press(&[Start, Down, Down, A, Down, Down, A]);
+        assert!(f.press(&[B]).is_empty() && f.model.prompt.is_none());
+    }
+
+    #[test]
+    fn jump_to_letter_picks_from_the_present_initials() {
+        let mut f = Fx::new();
+        f.press(&[PageDown, A, Select, Down, Down, Down, A]); // Jump to letter
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::Letters));
+        f.press(&[Down, A]); // A, B → B
+        assert_eq!(f.model.games.as_ref().unwrap().cursor, 2);
+    }
+
+    #[test]
+    fn collection_flags_save_and_those_that_change_scans_rescan() {
+        let mut f = Fx::new();
+        f.press(&[Start, Down, Down, A]);
+        // Rows: 3 collections/system entries up to "Start on system" (6), then the flags.
+        let fx = f.press(&[Down, Down, Down, Down, Down, Down, Down, A]); // Start on gamelist
+        assert_eq!(fx, vec![Effect::SaveConfig]);
+        assert!(f.config.systems.flag(Flag::StartOnGamelist));
+        let fx = f.press(&[Down, A]); // Show empty systems
+        assert_eq!(fx, vec![Effect::SaveConfig, Effect::Rescan]);
+    }
+
+    #[test]
+    fn start_on_opens_the_chosen_system() {
+        let mut f = Fx::new();
+        f.config.systems.start_system = Some("snes".into());
+        f.config.systems.flags.insert(Flag::StartOnGamelist);
+        f.model.start_on(&f.systems, &f.config.systems);
+        assert_eq!(f.model.tab, Tab::Gaming);
+        assert_eq!(f.model.games.as_ref().map(|g| g.system_id.as_str()), Some("snes"));
+    }
+
+    #[test]
+    fn deleting_a_collection_asks_first() {
+        let mut f = Fx::new();
+        let mut list = system("custom-Best", &["Aa"]);
+        list.collection = true;
+        f.systems.push(list);
+        f.model.lists.add("Best", std::path::Path::new("Aa"));
+        f.press(&[PageDown, Left, A, Select]); // last system is the collection
+        let kinds: Vec<_> = f.model.menu_items(MenuKind::GameOptions, &MenuEnv { config: &f.config, power: &f.power, retrobox: false, themes: &[], systems: &f.systems, pads: &[], caps: Capabilities::default() }).into_iter().map(|i| i.action).collect();
+        assert!(kinds.contains(&MenuAction::DeleteCollection));
+        let at = kinds.iter().position(|a| *a == MenuAction::DeleteCollection).unwrap();
+        f.press(&vec![Down; at]);
+        f.press(&[A]);
+        assert_eq!(f.model.menus.last().map(|m| m.kind), Some(MenuKind::ConfirmDelete));
+        assert!(f.press(&[B]).is_empty());
+        f.press(&[A]);
+        let fx = f.press(&[Up, A]);
+        assert_eq!(fx, vec![Effect::DeleteCollection("Best".into())]);
+    }
+
     #[test]
     fn view_style_cycles_per_system() {
         let mut f = Fx::new();
-        f.press(&[PageDown, A, Select, Down, Down, Down, Down, A]); // options → gamelist view style
+        f.press(&[PageDown, A, Select, Down, Down, Down, Down, Down, Down, A]); // options → gamelist view style
         assert_eq!(f.config.systems.views.get("nes"), Some(&ViewStyle::Grid));
         assert_eq!(f.config.systems.views.get("snes"), None);
     }

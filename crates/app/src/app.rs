@@ -71,6 +71,10 @@ struct State {
     install: Option<Install>,
     catalog: Arc<SystemCatalog>,
     ignored: Vec<String>,
+    /// Games of hidden systems that still feed the collections.
+    extra: Vec<retrolaunch_core::Game>,
+    /// The launcher has shown its first library (the start-on setting applies once).
+    started: bool,
     pad_infos: Vec<PadInfo>,
     running: Option<crate::launcher::Running>,
     runtime_dir: std::path::PathBuf,
@@ -286,6 +290,25 @@ impl State {
         }
     }
 
+    fn create_collection(&mut self, name: &str) {
+        let Some(clean) = self.lists.create(name) else {
+            self.toast(format!("Cannot create «{name}»: empty or already exists"));
+            return;
+        };
+        collections::enable_custom(&mut self.config.systems, &clean);
+        self.save_config();
+        self.save_list(&clean);
+        self.toast(format!("Created «{clean}»; add games from the game menu"));
+    }
+
+    fn delete_collection(&mut self, name: &str) {
+        if let Err(e) = self.lists.delete(&self.collections_dir, name) {
+            self.toast(format!("Could not delete the collection: {e}"));
+        }
+        self.refresh_collections();
+        self.toast(format!("Deleted «{name}»"));
+    }
+
     /// Writes a custom collection and rebuilds the collections.
     fn save_list(&mut self, name: &str) {
         if let Err(e) = self.lists.save(&self.collections_dir, name) {
@@ -298,7 +321,7 @@ impl State {
     /// keeping the user where they are.
     fn refresh_collections(&mut self) {
         let place = self.model.place(&self.systems);
-        let opts = collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored };
+        let opts = collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored, extra: &self.extra };
         collections::derive(&mut self.systems, &opts);
         self.model.restore(place, &self.systems);
         self.model.lists = self.lists.clone();
@@ -340,7 +363,8 @@ impl State {
         match result {
             Ok(s) => {
                 self.lists = collections::Lists::load(&self.collections_dir, &self.config.roms_dir);
-                self.systems = collections::compose(s, &collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored });
+                self.extra = collections::hidden_games(&s, &self.config.systems);
+                self.systems = collections::compose(s, &collections::Options { settings: &self.config.systems, retrobox: self.retrobox_on, lists: &self.lists, ignored: &self.ignored, extra: &self.extra });
                 self.scan_error = None;
             }
             Err(e) => {
@@ -351,6 +375,9 @@ impl State {
         let place = self.scan_place.take();
         self.scan_quiet = false;
         self.model.restore(place, &self.systems);
+        if !std::mem::replace(&mut self.started, true) {
+            self.model.start_on(&self.systems, &self.config.systems);
+        }
         self.model.lists = self.lists.clone();
     }
 
@@ -687,6 +714,8 @@ impl State {
                     self.save_list(&name);
                     self.toast(format!("Removed from «{name}»"));
                 }
+                Effect::CreateCollection(name) => self.create_collection(&name),
+                Effect::DeleteCollection(name) => self.delete_collection(&name),
                 Effect::SetFavorite { path, favorite } => {
                     if let Err(e) = gamelist_edit::set_favorite(&self.config.roms_dir, &path, favorite) {
                         self.toast(format!("Could not write the gamelist: {e}"));
@@ -836,6 +865,8 @@ pub fn run() -> Result<(), String> {
         install,
         catalog: Arc::new(catalog),
         ignored,
+        extra: Vec::new(),
+        started: false,
         pad_infos: Vec::new(),
         running: None,
         runtime_dir,
@@ -872,6 +903,11 @@ pub fn run() -> Result<(), String> {
     st.model.app_names = st.apps.iter().map(|a| a.name.clone()).collect();
     if let Some(e) = err {
         st.toast(e);
+    }
+    // The launcher used to keep favorites and plays in its own files.
+    let moved = retrolaunch_core::legacy::migrate(&dirs.data, &st.config.roms_dir);
+    if moved > 0 {
+        eprintln!("moved {moved} favorites and play records into the gamelists");
     }
     st.rescan();
 

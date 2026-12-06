@@ -17,6 +17,7 @@ pub mod gamemenu;
 pub mod games;
 pub mod gamelist;
 pub mod gamelist_edit;
+pub mod legacy;
 pub mod input;
 pub mod inputcfg;
 pub mod launch;

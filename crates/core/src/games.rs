@@ -29,9 +29,47 @@ impl GameSort {
     }
 }
 
+/// What the game list is narrowed to (EmulationStation's gamelist filters).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Filter {
+    /// Case-insensitive part of the name.
+    pub text: String,
+    pub favorites_only: bool,
+    pub genre: Option<String>,
+    pub players: Option<String>,
+}
+
+impl Filter {
+    pub fn is_active(&self) -> bool {
+        *self != Self::default()
+    }
+
+    pub fn accepts(&self, g: &crate::scanner::Game) -> bool {
+        let meta = g.meta.as_ref();
+        (self.text.is_empty() || g.name.to_lowercase().contains(&self.text.to_lowercase()))
+            && (!self.favorites_only || g.favorite)
+            && self.genre.as_ref().is_none_or(|w| meta.and_then(|m| m.genre.as_ref()) == Some(w))
+            && self.players.as_ref().is_none_or(|w| meta.and_then(|m| m.players.as_ref()) == Some(w))
+    }
+}
+
+/// Distinct values of a metadata field in a system, sorted (the choices of a filter).
+pub fn values(sys: &System, field: impl Fn(&crate::gamelist::GameEntry) -> Option<&String>) -> Vec<String> {
+    let set: std::collections::BTreeSet<&String> = sys.games.iter().filter_map(|g| g.meta.as_ref().and_then(&field)).filter(|v| !v.is_empty()).collect();
+    set.into_iter().cloned().collect()
+}
+
+/// The next of `choices` after `current` (`None` first, then each value, then back to `None`).
+pub fn next_choice(current: &Option<String>, choices: &[String]) -> Option<String> {
+    match current {
+        None => choices.first().cloned(),
+        Some(c) => choices.iter().position(|v| v == c).and_then(|p| choices.get(p + 1)).cloned(),
+    }
+}
+
 /// Indices of `sys.games` in display order.
-pub fn order(sys: &System, sort: GameSort, favorites_first: bool) -> Vec<usize> {
-    let mut idx: Vec<usize> = (0..sys.games.len()).collect();
+pub fn order(sys: &System, sort: GameSort, favorites_first: bool, filter: &Filter) -> Vec<usize> {
+    let mut idx: Vec<usize> = (0..sys.games.len()).filter(|&i| filter.accepts(&sys.games[i])).collect();
     idx.sort_by_cached_key(|&i| {
         let g = &sys.games[i];
         let m = g.meta.as_ref();
@@ -48,7 +86,7 @@ pub fn order(sys: &System, sort: GameSort, favorites_first: bool) -> Vec<usize> 
     idx
 }
 
-fn initial(name: &str) -> char {
+pub fn initial(name: &str) -> char {
     match name.chars().next().map(|c| c.to_ascii_uppercase()) {
         Some(c) if c.is_ascii_alphabetic() => c,
         _ => '#',
@@ -99,17 +137,31 @@ mod tests {
     fn favorites_first_then_name() {
         let mut s = sys(&["b", "a", "c"]);
         s.games[2].favorite = true;
-        assert_eq!(order(&s, GameSort::Name, true), vec![2, 1, 0]);
-        assert_eq!(order(&s, GameSort::Name, false), vec![1, 0, 2]);
+        assert_eq!(order(&s, GameSort::Name, true, &Filter::default()), vec![2, 1, 0]);
+        assert_eq!(order(&s, GameSort::Name, false, &Filter::default()), vec![1, 0, 2]);
     }
 
     #[test]
     fn letter_jumps() {
         let s = sys(&["Aa", "Ab", "Ba", "Bb", "Ca"]);
-        let o = order(&s, GameSort::Name, false);
+        let o = order(&s, GameSort::Name, false, &Filter::default());
         assert_eq!(letter_jump(&s, &o, 0, true), 2);
         assert_eq!(letter_jump(&s, &o, 3, false), 2);
         assert_eq!(letter_jump(&s, &o, 2, false), 0);
         assert_eq!(letter_jump(&s, &o, 4, true), 4);
+    }
+
+    #[test]
+    fn filters_narrow_the_list() {
+        let mut s = sys(&["Alpha", "Beta", "alphabet"]);
+        s.games[1].favorite = true;
+        let f = Filter { text: "ALPHA".into(), ..Filter::default() };
+        assert_eq!(order(&s, GameSort::Name, false, &f), vec![0, 2]);
+        let f = Filter { favorites_only: true, ..Filter::default() };
+        assert_eq!(order(&s, GameSort::Name, false, &f), vec![1]);
+        assert!(f.is_active() && !Filter::default().is_active());
+        let choices = vec!["a".to_string(), "b".to_string()];
+        assert_eq!(next_choice(&None, &choices), Some("a".into()));
+        assert_eq!(next_choice(&Some("b".into()), &choices), None);
     }
 }

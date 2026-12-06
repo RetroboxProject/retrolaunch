@@ -15,7 +15,7 @@
 //! real system in [`Game::origin`] so they launch correctly.
 
 use crate::scanner::{Game, Origin, System};
-use crate::sysconfig::SystemSettings;
+use crate::sysconfig::{Flag, SystemSettings};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,10 +42,32 @@ pub enum Auto {
     FourPlayers,
     /// Games of arcade systems.
     Arcade,
+    /// Vertical arcade games (by genre).
+    Vertical,
+    Lightgun,
+    Wheel,
+    Trackball,
+    Spinner,
+    /// Games with a RetroAchievements id.
+    Cheevos,
 }
 
 impl Auto {
-    pub const ALL: [Auto; 7] = [Auto::All, Auto::LastPlayed, Auto::Favorites, Auto::TwoPlayers, Auto::FourPlayers, Auto::NeverPlayed, Auto::Arcade];
+    pub const ALL: [Auto; 13] = [
+        Auto::All,
+        Auto::LastPlayed,
+        Auto::Favorites,
+        Auto::TwoPlayers,
+        Auto::FourPlayers,
+        Auto::NeverPlayed,
+        Auto::Arcade,
+        Auto::Vertical,
+        Auto::Lightgun,
+        Auto::Wheel,
+        Auto::Trackball,
+        Auto::Spinner,
+        Auto::Cheevos,
+    ];
     /// Enabled when `[collections] auto` is not set.
     pub const DEFAULT: [Auto; 2] = [Auto::Favorites, Auto::LastPlayed];
 
@@ -59,6 +81,12 @@ impl Auto {
             Auto::TwoPlayers => "2players",
             Auto::FourPlayers => "4players",
             Auto::Arcade => "arcade",
+            Auto::Vertical => "vertical",
+            Auto::Lightgun => "lightgun",
+            Auto::Wheel => "wheel",
+            Auto::Trackball => "trackball",
+            Auto::Spinner => "spinner",
+            Auto::Cheevos => "retroachievements",
         }
     }
 
@@ -71,6 +99,12 @@ impl Auto {
             Auto::TwoPlayers => "2 players",
             Auto::FourPlayers => "4 players",
             Auto::Arcade => "Arcade",
+            Auto::Vertical => "Vertical arcade",
+            Auto::Lightgun => "Lightgun games",
+            Auto::Wheel => "Wheel games",
+            Auto::Trackball => "Trackball games",
+            Auto::Spinner => "Spinner games",
+            Auto::Cheevos => "RetroAchievements",
         }
     }
 
@@ -90,6 +124,12 @@ impl Auto {
             Auto::NeverPlayed => !played,
             Auto::TwoPlayers => meta.and_then(|m| m.players.as_deref()).is_some_and(|p| supports_players(p, 2)),
             Auto::FourPlayers => meta.and_then(|m| m.players.as_deref()).is_some_and(|p| supports_players(p, 4)),
+            Auto::Vertical => genre_has(g, "vertical"),
+            Auto::Lightgun => genre_has(g, "lightgun") || genre_has(g, "light gun"),
+            Auto::Wheel => genre_has(g, "wheel"),
+            Auto::Trackball => genre_has(g, "trackball"),
+            Auto::Spinner => genre_has(g, "spinner"),
+            Auto::Cheevos => meta.and_then(|m| m.extra.get("cheevosId")).and_then(|v| v.trim().parse::<u64>().ok()).is_some_and(|id| id > 0),
             Auto::Arcade => g.origin.as_ref().and_then(|o| o.def.as_ref()).is_some_and(|d| d.hw == crate::systems::HardwareType::Arcade),
         }
     }
@@ -157,6 +197,25 @@ impl Lists {
         std::fs::create_dir_all(dir)?;
         let text: String = self.lists.get(name).into_iter().flatten().map(|p| format!("{}\n", p.display())).collect();
         std::fs::write(dir.join(file_name(name)), text)
+    }
+
+    /// Creates an empty collection; `false` when the name is empty or taken.
+    pub fn create(&mut self, name: &str) -> Option<String> {
+        let name = clean_name(name);
+        if name.trim().is_empty() || self.lists.contains_key(&name) {
+            return None;
+        }
+        self.lists.insert(name.clone(), Vec::new());
+        Some(name)
+    }
+
+    /// Deletes a collection and its file.
+    pub fn delete(&mut self, dir: &Path, name: &str) -> std::io::Result<()> {
+        self.lists.remove(name);
+        match std::fs::remove_file(dir.join(file_name(name))) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Collection names, sorted.
@@ -240,6 +299,8 @@ pub struct Options<'a> {
     pub lists: &'a Lists,
     /// Systems hidden by Retrobox's `ignore_systems`.
     pub ignored: &'a [String],
+    /// Games of hidden systems that still feed the collections.
+    pub extra: &'a [Game],
 }
 
 impl Options<'_> {
@@ -275,9 +336,17 @@ pub fn is_derived(system: &System) -> bool {
     system.collection && (system.id.starts_with(CUSTOM_PREFIX) || system.id.starts_with(AUTO_PREFIX))
 }
 
+/// Games of the hidden systems when they still feed the collections ("show games of hidden systems").
+pub fn hidden_games(real: &[System], settings: &SystemSettings) -> Vec<Game> {
+    if !settings.flag(Flag::HiddenGames) {
+        return Vec::new();
+    }
+    real.iter().filter(|s| settings.hidden.contains(&s.id)).flat_map(|s| s.games.iter().map(move |g| with_origin(g, s))).collect()
+}
+
 /// Everything shown from a scan: real systems merged into their groups, then the enabled collections.
 pub fn compose(mut real: Vec<System>, o: &Options) -> Vec<System> {
-    real.retain(|s| !s.games.is_empty() && !o.ignored.contains(&s.id) && !o.settings.hidden.contains(&s.id));
+    real.retain(|s| (!s.games.is_empty() || o.settings.flag(Flag::ShowEmpty)) && !o.ignored.contains(&s.id) && !o.settings.hidden.contains(&s.id));
     let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
     for (i, s) in real.iter().enumerate() {
         if let Some(g) = o.settings.group_of(&s.id, s.def.as_ref().and_then(|d| d.group.as_deref()), o.retrobox) {
@@ -286,7 +355,7 @@ pub fn compose(mut real: Vec<System>, o: &Options) -> Vec<System> {
     }
     let mut merged = Vec::new();
     let mut taken = HashSet::new();
-    for (group, members) in groups.into_iter().filter(|(_, m)| m.len() > 1) {
+    for (group, members) in groups.into_iter().filter(|(_, m)| m.len() > 1 || o.settings.flag(Flag::SingleGroups)) {
         let mut games: Vec<Game> = members.iter().flat_map(|&i| { let sys = &real[i]; sys.games.iter().map(move |g| with_origin(g, sys)) }).collect();
         games.sort_by_key(|g| g.name.to_lowercase());
         let fullname = match o.settings.group_names.get(&group) {
@@ -307,7 +376,8 @@ pub fn compose(mut real: Vec<System>, o: &Options) -> Vec<System> {
 pub fn derive(systems: &mut Vec<System>, o: &Options) {
     systems.retain(|s| !is_derived(s));
     let mut seen = HashSet::new();
-    let games: Vec<Game> = systems.iter().flat_map(|s| s.games.iter().map(move |g| with_origin(g, s))).filter(|g| seen.insert(g.path.clone())).collect();
+    let mut games: Vec<Game> = systems.iter().flat_map(|s| s.games.iter().map(move |g| with_origin(g, s))).filter(|g| seen.insert(g.path.clone())).collect();
+    games.extend(o.extra.iter().filter(|g| seen.insert(g.path.clone())).cloned());
     for auto in o.auto() {
         let mut picked: Vec<Game> = games.iter().filter(|g| auto.accepts(g)).cloned().collect();
         if auto == Auto::LastPlayed {
@@ -324,11 +394,15 @@ pub fn derive(systems: &mut Vec<System>, o: &Options) {
             continue;
         }
         let picked: Vec<Game> = paths.iter().filter_map(|p| by_path.get(p.as_path()).map(|g| (*g).clone())).collect();
-        if !picked.is_empty() {
-            systems.push(virtual_system(format!("{CUSTOM_PREFIX}{name}"), name.clone(), picked));
-        }
+        // A custom collection is shown even when empty, so a new one can be filled.
+        systems.push(virtual_system(format!("{CUSTOM_PREFIX}{name}"), name.clone(), picked));
     }
     crate::scanner::sort_systems(systems, crate::scanner::SortKey::Name);
+}
+
+/// Whether the gamelist genre of the game mentions `word`.
+fn genre_has(g: &Game, word: &str) -> bool {
+    g.meta.as_ref().and_then(|m| m.genre.as_deref()).is_some_and(|x| x.to_lowercase().contains(word))
 }
 
 fn stamp(g: &Game) -> &str {
@@ -355,7 +429,7 @@ mod tests {
     }
 
     fn opts<'a>(settings: &'a SystemSettings, lists: &'a Lists, ignored: &'a [String]) -> Options<'a> {
-        Options { settings, retrobox: false, lists, ignored }
+        Options { settings, retrobox: false, lists, ignored, extra: &[] }
     }
 
     fn tmp(name: &str) -> PathBuf {
@@ -395,12 +469,12 @@ mod tests {
         let mut s = SystemSettings::default();
         s.groups.insert("snes".into(), "ignored-in-retrobox".into());
         let lists = Lists::default();
-        let o = Options { settings: &s, retrobox: true, lists: &lists, ignored: &[] };
+        let o = Options { settings: &s, retrobox: true, lists: &lists, ignored: &[], extra: &[] };
         let out = compose(systems(), &o);
         assert_eq!(ids(&out), ["group-snes"]);
         assert_eq!(out[0].fullname, "snes", "the member named like the group lends its name");
         s.ungroup.insert("sgb".into());
-        let o = Options { settings: &s, retrobox: true, lists: &lists, ignored: &[] };
+        let o = Options { settings: &s, retrobox: true, lists: &lists, ignored: &[], extra: &[] };
         assert_eq!(ids(&compose(systems(), &o)), ["sgb", "group-snes"]);
     }
 
@@ -442,6 +516,54 @@ mod tests {
         assert_eq!(out[0].games.len(), 2);
         assert_eq!(list_name(&out[0]), Some("Best"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hidden_games_can_still_feed_collections() {
+        let mut s = SystemSettings::default();
+        s.hidden.insert("psx".into());
+        s.auto_collections = Some(vec!["all".into()]);
+        s.flags.insert(Flag::HiddenGames);
+        let scan = vec![real("nes", &["/roms/nes/a.nes"]), real("psx", &["/roms/psx/b.cue"])];
+        let extra = hidden_games(&scan, &s);
+        let lists = Lists::default();
+        let o = Options { settings: &s, retrobox: false, lists: &lists, ignored: &[], extra: &extra };
+        let out = compose(scan, &o);
+        assert!(out.iter().all(|x| x.id != "psx"));
+        assert_eq!(out.iter().find(|x| x.id == "auto-all").map(|x| x.games.len()), Some(2));
+    }
+
+    #[test]
+    fn new_collections_are_created_empty_and_deleted() {
+        let dir = std::env::temp_dir().join(format!("rl-newlist-{}", std::process::id()));
+        let mut lists = Lists::default();
+        assert_eq!(lists.create("  "), None);
+        assert_eq!(lists.create("My/List").as_deref(), Some("My_List"));
+        assert_eq!(lists.create("My_List"), None, "taken");
+        lists.save(&dir, "My_List").unwrap();
+        assert!(dir.join("custom-My_List.cfg").exists());
+        lists.delete(&dir, "My_List").unwrap();
+        assert!(lists.names().is_empty() && !dir.join("custom-My_List.cfg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn genre_and_cheevos_collections() {
+        let meta = |genre: &str, cheevos: Option<&str>| {
+            let mut m = GameEntry { genre: Some(genre.into()), ..GameEntry::default() };
+            if let Some(c) = cheevos {
+                m.extra.insert("cheevosId".into(), c.into());
+            }
+            Some(m)
+        };
+        let mut a = real("nes", &["/roms/nes/gun.nes", "/roms/nes/car.nes", "/roms/nes/plain.nes"]);
+        a.games[0].meta = meta("Shooter / Lightgun", None);
+        a.games[1].meta = meta("Racing (Wheel)", Some("1234"));
+        a.games[2].meta = meta("Platform", Some("0"));
+        let s = SystemSettings { auto_collections: Some(vec!["lightgun".into(), "wheel".into(), "retroachievements".into(), "spinner".into()]), ..SystemSettings::default() };
+        let out = compose(vec![a], &opts(&s, &Lists::default(), &[]));
+        let count = |id: &str| out.iter().find(|x| x.id == id).map(|x| x.games.len());
+        assert_eq!((count("auto-lightgun"), count("auto-wheel"), count("auto-retroachievements"), count("auto-spinner")), (Some(1), Some(1), Some(1), None));
     }
 
     #[test]

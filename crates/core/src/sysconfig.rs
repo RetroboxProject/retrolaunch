@@ -18,6 +18,8 @@
 //! auto = favorites, recent
 //! custom = my list
 //! hidden = psx, dreamcast      ; systems not shown
+//! start_system = snes          ; open on this system
+//! start_on_gamelist = true     ; also show_empty, single_groups, hidden_games, show_origin
 //! ```
 //!
 //! Drop-ins are read after the main file and win key by key. Saving writes only
@@ -47,6 +49,50 @@ pub struct SystemSettings {
     pub custom_collections: Option<Vec<String>>,
     /// Systems the user chose not to show (`[collections] hidden`).
     pub hidden: BTreeSet<String>,
+    /// Yes/no options of the collections screen.
+    pub flags: BTreeSet<Flag>,
+    /// System to open the launcher on (`[collections] start_system`).
+    pub start_system: Option<String>,
+}
+
+/// Yes/no options of EmulationStation's collections screen (all off by default).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Flag {
+    /// Open straight into the game list of the start system.
+    StartOnGamelist,
+    /// List systems that have no games.
+    ShowEmpty,
+    /// Show a group even when only one of its systems exists.
+    SingleGroups,
+    /// Hidden systems still feed the collections.
+    HiddenGames,
+    /// Prefix the games of collections with their system.
+    ShowOrigin,
+}
+
+impl Flag {
+    pub const ALL: [Flag; 5] = [Flag::StartOnGamelist, Flag::ShowEmpty, Flag::SingleGroups, Flag::HiddenGames, Flag::ShowOrigin];
+
+    /// Key in `[collections]`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Flag::StartOnGamelist => "start_on_gamelist",
+            Flag::ShowEmpty => "show_empty",
+            Flag::SingleGroups => "single_groups",
+            Flag::HiddenGames => "hidden_games",
+            Flag::ShowOrigin => "show_origin",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Flag::StartOnGamelist => "Start on gamelist",
+            Flag::ShowEmpty => "Show empty systems",
+            Flag::SingleGroups => "Show groups with only one system",
+            Flag::HiddenGames => "Show games of hidden systems",
+            Flag::ShowOrigin => "Show system name in collections",
+        }
+    }
 }
 
 const GROUP_PREFIX: &str = "group.";
@@ -64,6 +110,8 @@ impl SystemSettings {
                 s.auto_collections = map.list(section, "auto");
                 s.custom_collections = map.list(section, "custom");
                 s.hidden = map.list(section, "hidden").unwrap_or_default().into_iter().collect();
+                s.start_system = map.get(section, "start_system").filter(|v| !v.is_empty()).map(str::to_string);
+                s.flags = Flag::ALL.into_iter().filter(|f| map.flag(section, f.key()) == Some(true)).collect();
             } else if let Some(group) = section.strip_prefix(GROUP_PREFIX) {
                 if let Some(name) = map.get(section, "fullname") {
                     s.group_names.insert(group.to_string(), name.to_string());
@@ -87,6 +135,16 @@ impl SystemSettings {
     }
 
     /// List style of a system, if it has its own.
+    pub fn flag(&self, f: Flag) -> bool {
+        self.flags.contains(&f)
+    }
+
+    pub fn toggle_flag(&mut self, f: Flag) {
+        if !self.flags.remove(&f) {
+            self.flags.insert(f);
+        }
+    }
+
     pub fn view(&self, system: &str) -> Option<ViewStyle> {
         self.views.get(system).copied()
     }
@@ -123,6 +181,14 @@ impl SystemSettings {
         if self.hidden != loaded.hidden {
             let list = self.hidden.iter().cloned().collect::<Vec<_>>().join(", ");
             file.apply("collections", "hidden", (!list.is_empty()).then_some(list.as_str()));
+        }
+        for flag in Flag::ALL {
+            if self.flags.contains(&flag) != loaded.flags.contains(&flag) {
+                file.apply("collections", flag.key(), self.flags.contains(&flag).then_some("true"));
+            }
+        }
+        if self.start_system != loaded.start_system {
+            file.apply("collections", "start_system", self.start_system.as_deref());
         }
         if file == before {
             return Ok(());
@@ -181,6 +247,27 @@ mod tests {
         let mut m = IniMap::default();
         m.merge_text(SAMPLE);
         SystemSettings::from_map(&m)
+    }
+
+    #[test]
+    fn collection_options_round_trip() {
+        let mut m = IniMap::default();
+        m.merge_text("[collections]\nshow_empty = yes\nstart_system = snes\n");
+        let loaded = SystemSettings::from_map(&m);
+        assert!(loaded.flag(Flag::ShowEmpty) && !loaded.flag(Flag::ShowOrigin));
+        assert_eq!(loaded.start_system.as_deref(), Some("snes"));
+        let mut edited = loaded.clone();
+        edited.toggle_flag(Flag::ShowEmpty);
+        edited.toggle_flag(Flag::ShowOrigin);
+        edited.start_system = None;
+        let dir = std::env::temp_dir().join(format!("rl-sysflags-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("systems.ini");
+        std::fs::write(&path, "[collections]\nshow_empty = yes\nstart_system = snes\n").unwrap();
+        edited.save_changes(&path, &loaded).unwrap();
+        let again = SystemSettings::load(&path);
+        assert!(!again.flag(Flag::ShowEmpty) && again.flag(Flag::ShowOrigin) && again.start_system.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

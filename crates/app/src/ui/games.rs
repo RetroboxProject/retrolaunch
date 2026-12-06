@@ -6,6 +6,7 @@ use super::{Ui, View};
 use crate::geom::{pt, Rect};
 use crate::gfx::{Fit, FontId, Gfx};
 use retrolaunch_core::nav::{Hit, Model};
+use retrolaunch_core::sysconfig::Flag;
 use retrolaunch_core::{Game, System, ViewStyle};
 
 impl Ui {
@@ -21,15 +22,17 @@ impl Ui {
         }
         let k = self.k;
         let gap = self.theme.metrics.gap * k;
-        let title = format!("{}   {} / {}   ·   {}   ·   {}", sys.fullname, cursor + 1, order.len(), style.label(), sort.label());
+        let filtered = if view.filter.is_active() { "   ·   Filtered" } else { "" };
+        let title = format!("{}   {} / {}   ·   {}   ·   {}{filtered}", sys.fullname, cursor + 1, order.len(), style.label(), sort.label());
+        let origin = sys.collection && v.config.systems.flag(Flag::ShowOrigin);
         match style {
             ViewStyle::Basic => {
                 let card = Rect::from_center(r.center(), (780.0 * k).min(r.w), r.h);
-                self.list_card(g, card, sys, &order, cursor, &title, dt);
+                self.list_card(g, card, sys, &order, cursor, &title, origin, dt);
             }
             ViewStyle::Detailed => {
                 let lw = (r.w * 0.46).min(640.0 * k);
-                self.list_card(g, Rect::new(r.x, r.y, lw, r.h), sys, &order, cursor, &title, dt);
+                self.list_card(g, Rect::new(r.x, r.y, lw, r.h), sys, &order, cursor, &title, origin, dt);
                 if let Some(&gi) = order.get(cursor) {
                     self.detail_card(g, Rect::new(r.x + lw + gap, r.y, r.w - lw - gap, r.h), &sys.games[gi]);
                 }
@@ -40,19 +43,19 @@ impl Ui {
                 self.card(g, head, head.h / 2.0, c.surface);
                 g.text_anchored(&title, FontId::Bold, 15.0 * k, c.text, pt(head.x + 18.0 * k, head.center().y), 0.0, 0.5);
                 let area = Rect::new(r.x, head.bottom() + gap * 0.6, r.w, r.h - head.h - gap * 0.6);
-                self.games_grid(g, area, model, sys, &order, cursor, dt);
+                self.games_grid(g, area, model, sys, &order, cursor, origin, dt);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)] // draw helper: layout, data and animation inputs
-    fn list_card(&mut self, g: &mut Gfx, card: Rect, sys: &System, order: &[usize], cursor: usize, title: &str, dt: f32) {
+    fn list_card(&mut self, g: &mut Gfx, card: Rect, sys: &System, order: &[usize], cursor: usize, title: &str, origin: bool, dt: f32) {
         let (k, c) = (self.k, self.theme.colors.clone());
         self.card(g, card, self.theme.metrics.radius_card * k, c.surface);
         let head_h = 46.0 * k;
         g.text_fit(title, FontId::Bold, 15.0 * k, c.text_dim, Rect::new(card.x + 20.0 * k, card.y, card.w - 40.0 * k, head_h), 0.0);
         let rows_area = Rect::new(card.x + 10.0 * k, card.y + head_h, card.w - 20.0 * k, card.h - head_h - 10.0 * k);
-        let get = |pos: usize| game_item(&sys.games[order[pos]]);
+        let get = |pos: usize| game_item(&sys.games[order[pos]], origin);
         let items = Items { len: order.len(), icons: false, get: &get };
         let mut scroll = self.list_scroll;
         self.item_list(g, rows_area, &items, Focus { cursor, scroll: &mut scroll, dt }, Hit::Game);
@@ -113,10 +116,10 @@ impl Ui {
     }
 
     #[allow(clippy::too_many_arguments)] // draw helper: layout, data and animation inputs
-    fn games_grid(&mut self, g: &mut Gfx, area: Rect, model: &mut Model, sys: &System, order: &[usize], cursor: usize, dt: f32) {
+    fn games_grid(&mut self, g: &mut Gfx, area: Rect, model: &mut Model, sys: &System, order: &[usize], cursor: usize, origin: bool, dt: f32) {
         let cols = self.grid_columns(area.w);
         model.grid_cols = cols;
-        let get = |pos: usize| game_item(&sys.games[order[pos]]);
+        let get = |pos: usize| game_item(&sys.games[order[pos]], origin);
         let items = Items { len: order.len(), icons: false, get: &get };
         let mut scroll = self.grid_scroll;
         self.item_grid(g, area, &items, cols, Focus { cursor, scroll: &mut scroll, dt }, Hit::Game);
@@ -125,6 +128,8 @@ impl Ui {
 }
 
 /// A game as the shared list/grid widgets show it.
-fn game_item(game: &Game) -> Item<'_> {
-    Item { label: &game.name, image: game.thumbnail.as_ref().or(game.image.as_ref()).map(std::path::PathBuf::as_path), starred: game.favorite, value: None }
+fn game_item(game: &Game, origin: bool) -> Item<'_> {
+    // In a collection, the system the game belongs to.
+    let value = origin.then(|| game.origin.as_ref().map(|o| o.def.as_ref().map_or(o.id.as_str(), |d| d.name.as_str()))).flatten();
+    Item { label: &game.name, image: game.thumbnail.as_ref().or(game.image.as_ref()).map(std::path::PathBuf::as_path), starred: game.favorite, value }
 }

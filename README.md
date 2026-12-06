@@ -173,7 +173,9 @@ data directory when the integration is off).
 * **Refreshing:** the library is scanned once at startup and never in the
   background. After adding or removing ROMs or editing a `gamelist.xml`, use
   *Main menu → Collections and game lists → Refresh game lists*.
-* **Systems displayed:** that same screen hides systems (`[collections] hidden` in `systems.ini`); *Options* (Select) in a game list also has *Select random game* and *Jump to next letter*.
+* **Collections and game lists** (*Main menu*), as EmulationStation's collection settings: automatic and custom collections, *Create new collection* (on-screen keyboard), *Systems displayed*, *Grouped systems*, sort, *Start on system* / *Start on gamelist*, and the yes/no options *Show empty systems*, *Show groups with only one system*, *Show games of hidden systems* and *Show system name in collections*. They are stored in `[collections]` of `systems.ini`. Not implemented: bundling custom collections into one system and `.xcc` dynamic collections.
+* **Game list options** (Select): reset filters, filter by text, other filters (favorites, genre, players), random game, *Jump to letter*, sort, view style, add to / remove from a collection, *Delete collection*, and *Advanced system options* (emulator and features of the system). Per-game settings (emulator, features) are in the game menu (hold A) → *Advanced game options*. Short Y is a quick search and holding Select toggles the favorites filter; short X (save states) says it is not available yet.
+* **Genre-based collections:** `vertical`, `lightgun`, `wheel`, `trackball` and `spinner` use the gamelist `genre` (EmulationStation uses MAME data files, which are not read), and `retroachievements` uses `<cheevosId>`.
 * **`gamelist.xml` writes:** favorites, play counts and last-played times are
   written to the system's `gamelist.xml` the way EmulationStation does
   (`<favorite>`, `<playcount>`, `<lastplayed>`), editing only the touched `<game>`

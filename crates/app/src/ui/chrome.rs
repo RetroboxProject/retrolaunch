@@ -172,6 +172,9 @@ impl Ui {
 
 /// Help prompts by context (like ES's `HelpComponent`).
 pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
+    if model.prompt.is_some() {
+        return vec![("A", "Type"), ("X", "Delete"), ("Y", "Space"), ("Select", "Shift"), ("Start", "OK"), ("B", "Cancel")];
+    }
     if let Some(m) = &model.game_menu {
         return vec![("A", "Choose"), ("B", if m.parent.is_some() { "Back" } else { "Close" })];
     }
@@ -210,7 +213,7 @@ pub fn help(model: &Model, v: &View) -> Vec<(&'static str, &'static str)> {
         (Tab::Gaming, Some(gv)) => {
             let style = Model::view_style(v.config, &gv.system_id);
             // Held buttons are written as EmulationStation's help does: the long action second.
-            let mut h = vec![("A", "Launch"), ("B", "Back"), ("Select", "Options"), ("Hold A", "Game menu"), ("Hold X", "Favorite"), ("Hold Y", "Random")];
+            let mut h = vec![("A", "Launch"), ("B", "Back"), ("Select", "Options"), ("Hold A", "Game menu"), ("Y", "Search"), ("Hold X", "Favorite"), ("Hold Y", "Random")];
             h.push(if style == ViewStyle::Grid { ("L1 R1", "System") } else { ("< >", "System") });
             h
         }
