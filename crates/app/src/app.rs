@@ -40,6 +40,12 @@ struct State {
     pad_infos: Vec<PadInfo>,
     running: Option<crate::launcher::Running>,
     runtime_dir: std::path::PathBuf,
+    /// Window has input focus; when lost the launcher dims to black and ignores input.
+    focused: bool,
+    /// Ask the loop to bring the window back to the front (a game just ended).
+    raise: bool,
+    /// 0 = fully visible, 1 = fully black (animated).
+    dim: f32,
 }
 
 impl State {
@@ -49,6 +55,7 @@ impl State {
 
     fn start_launch(&mut self, system: usize, game: usize) {
         if self.running.is_some() {
+            self.toast("A game is already running".to_string());
             return;
         }
         let (sys, g) = (&self.systems[system], &self.systems[system].games[game]);
@@ -78,6 +85,7 @@ impl State {
         let Ok(outcome) = r.rx.try_recv() else { return };
         let name = r.name.clone();
         self.running = None;
+        self.raise = true;
         match outcome {
             crate::launcher::Outcome::Finished => {}
             crate::launcher::Outcome::Failed(why) => {
@@ -254,6 +262,9 @@ pub fn run() -> Result<(), String> {
         pad_infos: Vec::new(),
         running: None,
         runtime_dir,
+        focused: true,
+        raise: false,
+        dim: 0.0,
     };
     if let Some(e) = err {
         st.toast(e);
@@ -295,7 +306,14 @@ pub fn run() -> Result<(), String> {
                     let _ = w.set_fullscreen(next);
                 }
                 Input::Resized => st.theme_dirty = true,
-                Input::Button(_) | Input::Click(_) if st.running.is_some() => {}
+                Input::Focus(f) => {
+                    st.focused = f;
+                    if f {
+                        // Drop stale presses made while another window had focus.
+                        continue;
+                    }
+                }
+                Input::Button(_) | Input::Click(_) if !st.focused => {}
                 Input::Button(b) if !loading => st.press(b),
                 Input::Click(p) if !loading => {
                     // SDL coordinates (points) → physical pixels (high DPI).
@@ -309,6 +327,9 @@ pub fn run() -> Result<(), String> {
                 }
                 _ => {}
             }
+        }
+        if std::mem::take(&mut st.raise) {
+            gfx.canvas.window_mut().raise();
         }
         if st.toast.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
             st.toast = None;
@@ -348,6 +369,12 @@ pub fn run() -> Result<(), String> {
             pad: pads.name.as_deref(),
         };
         ui.draw(&mut gfx, &mut st.model, &view, dt);
+        let target = if st.focused { 0.0 } else { 1.0 };
+        st.dim += (target - st.dim) * (1.0 - (-14.0 * dt).exp());
+        if st.dim > 0.01 {
+            let (w, h) = gfx.size();
+            gfx.fill_rrect(crate::geom::Rect::new(0.0, 0.0, w as f32, h as f32), 0.0, retrolaunch_theme::Color::rgba(0, 0, 0, (st.dim * 255.0) as u8));
+        }
         gfx.canvas.present();
     }
     Ok(())

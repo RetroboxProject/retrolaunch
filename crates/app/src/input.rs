@@ -24,6 +24,8 @@ pub enum Input {
     Click(Pt),
     ToggleFullscreen,
     Resized,
+    /// Window gained (`true`) or lost (`false`) keyboard focus.
+    Focus(bool),
     Quit,
 }
 
@@ -104,6 +106,11 @@ impl Pads {
         match e {
             Event::Quit { .. } => out.push(Input::Quit),
             Event::Window { win_event: sdl2::event::WindowEvent::SizeChanged(..), .. } => out.push(Input::Resized),
+            Event::Window { win_event: sdl2::event::WindowEvent::FocusGained, .. } => out.push(Input::Focus(true)),
+            Event::Window { win_event: sdl2::event::WindowEvent::FocusLost, .. } => {
+                self.held.clear();
+                out.push(Input::Focus(false));
+            }
             Event::KeyDown { keycode: Some(k), .. } => {
                 let b = match *k {
                     Keycode::Up => Button::Up,
