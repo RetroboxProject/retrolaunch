@@ -1,0 +1,190 @@
+//! Vistas del launcher, parametrizadas por el tema. Dibujan el estado de
+//! `core::nav::Model` y registran zonas de clic; no deciden la navegación.
+
+mod chrome;
+mod games;
+mod menu;
+mod systems;
+
+use crate::geom::{pt, Rect};
+use crate::gfx::{FontId, Gfx};
+use retrolaunch_core::dashboard::{self, TileKind};
+use retrolaunch_core::nav::{Focus, Hit, Model, Tab, ThemeEntry};
+use retrolaunch_core::{Config, PowerAction, System};
+use retrolaunch_theme::{Color, Theme};
+
+/// Datos de solo lectura que necesita el dibujo.
+pub struct View<'a> {
+    pub systems: &'a [System],
+    pub config: &'a Config,
+    pub power: &'a [PowerAction],
+    pub retrobox: bool,
+    pub themes: &'a [ThemeEntry],
+    pub loading: bool,
+    pub error: Option<&'a str>,
+    pub toast: Option<&'a str>,
+    pub pad: Option<&'a str>,
+}
+
+pub struct Ui {
+    pub theme: Theme,
+    pub hits: Vec<(Rect, Hit)>,
+    /// Escala de diseño: alto de ventana / 720.
+    pub k: f32,
+    carousel: f32,
+    list_scroll: f32,
+    grid_scroll: f32,
+    tile_scroll: f32,
+    sys_page: f32,
+    last_games_system: Option<usize>,
+}
+
+pub(crate) fn lerp_to(cur: &mut f32, target: f32, dt: f32) {
+    let k = 1.0 - (-dt * 14.0).exp();
+    *cur += (target - *cur) * k;
+    if (*cur - target).abs() < 0.002 {
+        *cur = target;
+    }
+}
+
+impl Ui {
+    pub fn new(theme: Theme) -> Self {
+        Self { theme, hits: vec![], k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None }
+    }
+
+    pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
+        let m = &self.theme.metrics;
+        g.shadow(r, radius, m.shadow_blur * self.k, m.shadow_offset_y * self.k, self.theme.colors.shadow);
+        g.fill_rrect(r, radius, color);
+    }
+
+    pub fn draw(&mut self, g: &mut Gfx, model: &mut Model, v: &View, dt: f32) {
+        let (w, h) = g.size();
+        self.k = (h as f32 / 720.0).clamp(0.6, 3.0);
+        let k = self.k;
+        self.hits.clear();
+        g.draw_background();
+
+        let screen = Rect::new(0.0, 0.0, w as f32, h as f32);
+        let m = self.theme.metrics.margin * k;
+        let bar_h = 46.0 * k;
+        let top = Rect::new(m, m * 0.7, screen.w - 2.0 * m, bar_h);
+        let bottom = Rect::new(m, screen.h - m * 0.7 - bar_h, screen.w - 2.0 * m, bar_h);
+        let content = Rect::new(m, top.bottom() + 14.0 * k, screen.w - 2.0 * m, bottom.y - top.bottom() - 28.0 * k);
+
+        if v.loading {
+            g.text_anchored("Escaneando ROMs…", FontId::Bold, 28.0 * k, self.theme.colors.on_bg, content.center(), 0.5, 0.5);
+        } else if let Some(e) = v.error {
+            g.text_anchored("No se pudo leer el directorio de ROMs", FontId::Bold, 24.0 * k, self.theme.colors.on_bg, pt(content.center().x, content.center().y - 20.0 * k), 0.5, 0.5);
+            g.text_anchored(e, FontId::Regular, 16.0 * k, self.theme.colors.on_bg_dim, pt(content.center().x, content.center().y + 16.0 * k), 0.5, 0.5);
+        } else {
+            g.clip(Some(content.expand(8.0 * k)));
+            match (model.tab, model.games.is_some()) {
+                (Tab::Dashboard, _) => self.dashboard(g, content, model, v, dt),
+                (Tab::Gaming, false) => self.systems_view(g, content, model, v, dt),
+                (Tab::Gaming, true) => self.games_view(g, content, model, v, dt),
+            }
+            g.clip(None);
+        }
+        self.top_bar(g, top, model, v);
+        self.bottom_bar(g, bottom, model, v);
+        if !model.menus.is_empty() {
+            self.menu(g, screen, model, v);
+        }
+        if let Some(t) = v.toast {
+            let tw = g.text_width(t, FontId::Regular, 17.0 * k).min(screen.w * 0.8);
+            let r = Rect::from_center(pt(screen.center().x, bottom.y - 34.0 * k), tw + 44.0 * k, 40.0 * k);
+            g.fill_rrect(r, 20.0 * k, Color::rgba(20, 24, 28, 235));
+            g.text_fit(t, FontId::Regular, 17.0 * k, Color::rgb(255, 255, 255), r.shrink_xy(22.0 * k, 0.0), 0.5);
+        }
+    }
+
+    // ------------------------------------------------------------ dashboard
+
+    fn dashboard(&mut self, g: &mut Gfx, r: Rect, model: &Model, v: &View, dt: f32) {
+        use dashboard::TileSize;
+        let k = self.k;
+        let sizes: Vec<TileSize> = model.tiles.iter().map(|t| t.size()).collect();
+        let cells = dashboard::layout(&sizes);
+        let gap = self.theme.metrics.gap * k;
+        let cell = ((r.h - gap * (dashboard::ROWS as f32 - 1.0)) / dashboard::ROWS as f32).max(60.0);
+        let pos = |c: &dashboard::Cell| {
+            Rect::new(r.x + c.col as f32 * (cell + gap), r.y + c.row as f32 * (cell + gap), c.w as f32 * cell + (c.w as f32 - 1.0) * gap, c.h as f32 * cell + (c.h as f32 - 1.0) * gap)
+        };
+        if let Some(c) = cells.get(model.tile_cursor) {
+            let rect = pos(c).translate(self.tile_scroll, 0.0);
+            let mut target = self.tile_scroll;
+            if rect.right() > r.right() {
+                target -= rect.right() - r.right();
+            }
+            if rect.x < r.x {
+                target += r.x - rect.x;
+            }
+            lerp_to(&mut self.tile_scroll, target.min(0.0), dt);
+        }
+        let total: usize = v.systems.iter().map(|s| s.games.len()).sum();
+        let pal = self.theme.colors.tile_palette.clone();
+        for (i, (kind, c)) in model.tiles.iter().zip(&cells).enumerate() {
+            let rect = pos(c).translate(self.tile_scroll, 0.0);
+            if !rect.intersects(&r.expand(20.0 * k)) {
+                continue;
+            }
+            let focused = model.focus == Focus::Content && model.tile_cursor == i;
+            let (color, title) = match kind {
+                TileKind::DigitalClock => (pal[4 % pal.len()], "Reloj"),
+                TileKind::AnalogClock => (pal[5 % pal.len()], "Reloj analógico"),
+                TileKind::Library => (pal[3 % pal.len()], "Biblioteca"),
+            };
+            let rect = if focused { rect.scale_about_center(1.03) } else { rect };
+            let radius = self.theme.metrics.radius_tile * k;
+            self.card(g, rect, radius, color);
+            let tc = self.theme.colors.tile_text;
+            let inner = rect.shrink(16.0 * k);
+            g.text(title, FontId::Regular, 14.0 * k, tc.with_alpha_mul(0.85), inner.x, inner.y);
+            let now = chrono::Local::now();
+            match kind {
+                TileKind::DigitalClock => {
+                    g.text_anchored(&now.format("%H:%M:%S").to_string(), FontId::Bold, 44.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
+                    g.text_anchored(&spanish_date(&now), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
+                }
+                TileKind::AnalogClock => self.analog_clock(g, Rect::new(inner.x, inner.y + 20.0 * k, inner.w, inner.h - 20.0 * k), now, tc),
+                TileKind::Library => {
+                    g.text_anchored(&format!("{total} juegos"), FontId::Bold, 36.0 * k, tc, pt(inner.x, inner.center().y), 0.0, 0.5);
+                    g.text_anchored(&format!("en {} sistemas", v.systems.len()), FontId::Regular, 15.0 * k, tc, pt(inner.x, inner.bottom()), 0.0, 1.0);
+                }
+            }
+            if focused {
+                g.stroke_rrect(rect.expand(3.0 * k), radius + 3.0 * k, 4.0 * k, self.theme.colors.accent);
+            }
+            self.hits.push((rect.intersect(&r), Hit::Tile(i)));
+        }
+    }
+
+    fn analog_clock(&self, g: &mut Gfx, rect: Rect, now: chrono::DateTime<chrono::Local>, col: Color) {
+        use chrono::Timelike;
+        let c = rect.center();
+        let r = rect.w.min(rect.h) / 2.0 - 6.0 * self.k;
+        for i in 0..12 {
+            let a = i as f32 / 12.0 * std::f32::consts::TAU;
+            let d = pt(a.sin(), -a.cos());
+            let len = if i % 3 == 0 { 0.82 } else { 0.9 };
+            g.line(pt(c.x + d.x * r * len, c.y + d.y * r * len), pt(c.x + d.x * r, c.y + d.y * r), 2.5 * self.k, col.with_alpha_mul(0.9));
+        }
+        let s = now.second() as f32 + now.nanosecond() as f32 / 1e9;
+        let m = now.minute() as f32 + s / 60.0;
+        let h = (now.hour() % 12) as f32 + m / 60.0;
+        for (frac, len, w) in [(h / 12.0, 0.5, 5.0), (m / 60.0, 0.75, 4.0), (s / 60.0, 0.85, 1.6)] {
+            let a = frac * std::f32::consts::TAU;
+            g.line(c, pt(c.x + a.sin() * r * len, c.y - a.cos() * r * len), w * self.k, col);
+        }
+        g.circle(c, 4.5 * self.k, col);
+    }
+}
+
+fn spanish_date(now: &chrono::DateTime<chrono::Local>) -> String {
+    use chrono::Datelike;
+    const D: [&str; 7] = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"];
+    const M: [&str; 12] = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+    format!("{}, {} de {}", D[now.weekday().num_days_from_monday() as usize], now.day(), M[now.month0() as usize])
+}
+

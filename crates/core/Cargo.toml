@@ -1,0 +1,9 @@
+[package]
+name = "retrolaunch-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+roxmltree = "0.21.2"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.2.3"

@@ -1,0 +1,46 @@
+# Tema oscuro (estilo Cocoon): carbón con patrón sutil, píldoras claras.
+[meta]
+name = "Oscuro"
+author = "RetroLaunch"
+license = "MIT"
+dark = true
+
+[colors]
+bg_top = "#23262c"
+bg_bottom = "#14161a"
+pattern = "#ffffff0b"
+surface = "#f4f6f5f2"
+surface_alt = "#dde4e1"
+text = "#2c3a3a"
+text_dim = "#7a8c88"
+on_bg = "#eef2f1"
+on_bg_dim = "#8d99a0"
+accent = "#2fbf94"
+accent_text = "#ffffff"
+overlay = "#000000a0"
+shadow = "#00000070"
+tile_text = "#ffffff"
+tile_palette = ["#f26d8a", "#f6a23c", "#f4c43a", "#4fcf9b", "#5aa5f0", "#9b7bea", "#ec6fc4", "#45c4d6"]
+
+[metrics]
+radius_card = 24
+radius_tile = 26
+radius_row = 16
+gap = 16
+shadow_blur = 18
+shadow_offset_y = 6
+margin = 26
+
+[layout]
+systems = "grid"
+grid_cols = 6
+grid_rows = 3
+
+[fonts]
+regular = "builtin"
+bold = "builtin"
+
+[background]
+kind = "pattern"
+pattern_size = 130
+pattern_skew = 0.5

@@ -1,0 +1,46 @@
+# Tema claro (estilo Cocoon): verde menta, píldoras blancas, iconos de colores.
+[meta]
+name = "Claro"
+author = "RetroLaunch"
+license = "MIT"
+dark = false
+
+[colors]
+bg_top = "#9be3a9"
+bg_bottom = "#62d6c0"
+pattern = "#ffffff30"
+surface = "#ffffffee"
+surface_alt = "#eef7f2"
+text = "#2c3a3a"
+text_dim = "#7a8c88"
+on_bg = "#1f3d36"
+on_bg_dim = "#3f7266"
+accent = "#2fbf94"
+accent_text = "#ffffff"
+overlay = "#00000070"
+shadow = "#0a3a2a40"
+tile_text = "#ffffff"
+tile_palette = ["#f26d8a", "#f6a23c", "#f4c43a", "#4fcf9b", "#5aa5f0", "#9b7bea", "#ec6fc4", "#45c4d6"]
+
+[metrics]
+radius_card = 24
+radius_tile = 26
+radius_row = 16
+gap = 16
+shadow_blur = 18
+shadow_offset_y = 6
+margin = 26
+
+[layout]
+systems = "grid"
+grid_cols = 6
+grid_rows = 3
+
+[fonts]
+regular = "builtin"
+bold = "builtin"
+
+[background]
+kind = "pattern"
+pattern_size = 130
+pattern_skew = 0.5

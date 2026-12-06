@@ -1,0 +1,197 @@
+//! Tabla de sistemas con la convención de nombres de Batocera
+//! (nombre de carpeta en `roms/` = identificador corto del sistema).
+//! Subconjunto inicial; se ampliará / se podrá sobreescribir desde archivos
+//! de configuración o desde los YAML de Retrobox.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HardwareType {
+    Console,
+    Handheld,
+    Computer,
+    Arcade,
+}
+
+impl HardwareType {
+    pub fn label(self) -> &'static str {
+        match self {
+            HardwareType::Console => "Consola",
+            HardwareType::Handheld => "Portátil",
+            HardwareType::Computer => "Ordenador",
+            HardwareType::Arcade => "Arcade",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SystemDef {
+    pub name: &'static str,
+    pub fullname: &'static str,
+    pub manufacturer: &'static str,
+    pub release_year: u16,
+    pub hw: HardwareType,
+    /// Extensiones de ROM válidas, en minúsculas y sin punto. `zip` y `7z`
+    /// se aceptan siempre (ver `scanner`).
+    pub extensions: &'static [&'static str],
+}
+
+use HardwareType::*;
+
+macro_rules! sys {
+    ($n:expr, $f:expr, $m:expr, $y:expr, $h:expr, [$($e:expr),*]) => {
+        SystemDef { name: $n, fullname: $f, manufacturer: $m, release_year: $y, hw: $h,
+                    extensions: &[$($e),*] }
+    };
+}
+
+pub static SYSTEMS: &[SystemDef] = &[
+    sys!("atari2600", "Atari 2600", "Atari", 1977, Console, ["a26", "bin"]),
+    sys!("atari7800", "Atari 7800", "Atari", 1986, Console, ["a78", "bin"]),
+    sys!("lynx", "Atari Lynx", "Atari", 1989, Handheld, ["lnx"]),
+    sys!("atarist", "Atari ST", "Atari", 1985, Computer, ["st", "stx", "msa", "dim"]),
+    sys!("nes", "Nintendo Entertainment System", "Nintendo", 1983, Console, ["nes", "unf", "unif"]),
+    sys!("fds", "Famicom Disk System", "Nintendo", 1986, Console, ["fds", "nes"]),
+    sys!("snes", "Super Nintendo", "Nintendo", 1990, Console, ["smc", "sfc", "fig", "swc"]),
+    sys!("n64", "Nintendo 64", "Nintendo", 1996, Console, ["n64", "v64", "z64"]),
+    sys!("gamecube", "GameCube", "Nintendo", 2001, Console, ["iso", "gcm", "gcz", "rvz", "ciso"]),
+    sys!("wii", "Wii", "Nintendo", 2006, Console, ["iso", "wbfs", "rvz", "wad"]),
+    sys!("gb", "Game Boy", "Nintendo", 1989, Handheld, ["gb"]),
+    sys!("gbc", "Game Boy Color", "Nintendo", 1998, Handheld, ["gbc"]),
+    sys!("gba", "Game Boy Advance", "Nintendo", 2001, Handheld, ["gba"]),
+    sys!("nds", "Nintendo DS", "Nintendo", 2004, Handheld, ["nds", "dsi"]),
+    sys!("virtualboy", "Virtual Boy", "Nintendo", 1995, Console, ["vb"]),
+    sys!("mastersystem", "Master System", "Sega", 1985, Console, ["sms"]),
+    sys!("megadrive", "Mega Drive / Genesis", "Sega", 1988, Console, ["md", "gen", "smd", "bin"]),
+    sys!("megacd", "Mega-CD / Sega CD", "Sega", 1991, Console, ["cue", "chd", "iso"]),
+    sys!("sega32x", "Sega 32X", "Sega", 1994, Console, ["32x"]),
+    sys!("saturn", "Saturn", "Sega", 1994, Console, ["cue", "chd", "iso"]),
+    sys!("dreamcast", "Dreamcast", "Sega", 1998, Console, ["cdi", "gdi", "chd", "cue"]),
+    sys!("gamegear", "Game Gear", "Sega", 1990, Handheld, ["gg"]),
+    sys!("sg1000", "SG-1000", "Sega", 1983, Console, ["sg"]),
+    sys!("psx", "PlayStation", "Sony", 1994, Console, ["cue", "chd", "iso", "pbp", "m3u", "img"]),
+    sys!("ps2", "PlayStation 2", "Sony", 2000, Console, ["iso", "chd", "cso", "bin"]),
+    sys!("psp", "PlayStation Portable", "Sony", 2004, Handheld, ["iso", "cso", "pbp"]),
+    sys!("pcengine", "PC Engine / TurboGrafx-16", "NEC", 1987, Console, ["pce", "sgx"]),
+    sys!("pcenginecd", "PC Engine CD", "NEC", 1988, Console, ["cue", "chd"]),
+    sys!("neogeo", "Neo-Geo", "SNK", 1990, Arcade, []),
+    sys!("ngp", "Neo-Geo Pocket", "SNK", 1998, Handheld, ["ngp"]),
+    sys!("ngpc", "Neo-Geo Pocket Color", "SNK", 1999, Handheld, ["ngc"]),
+    sys!("wswan", "WonderSwan", "Bandai", 1999, Handheld, ["ws"]),
+    sys!("wswanc", "WonderSwan Color", "Bandai", 2000, Handheld, ["wsc"]),
+    sys!("3do", "3DO", "Panasonic", 1993, Console, ["iso", "chd", "cue"]),
+    sys!("colecovision", "ColecoVision", "Coleco", 1982, Console, ["col", "bin"]),
+    sys!("intellivision", "Intellivision", "Mattel", 1979, Console, ["int", "bin"]),
+    sys!("vectrex", "Vectrex", "GCE", 1982, Console, ["vec", "bin"]),
+    sys!("c64", "Commodore 64", "Commodore", 1982, Computer, ["d64", "t64", "prg", "crt", "tap"]),
+    sys!("amiga500", "Amiga 500", "Commodore", 1987, Computer, ["adf", "ipf", "lha", "hdf"]),
+    sys!("zxspectrum", "ZX Spectrum", "Sinclair", 1982, Computer, ["tzx", "tap", "z80", "sna"]),
+    sys!("amstradcpc", "Amstrad CPC", "Amstrad", 1984, Computer, ["dsk", "cdt"]),
+    sys!("msx1", "MSX", "Microsoft", 1983, Computer, ["rom", "mx1", "dsk"]),
+    sys!("msx2", "MSX2", "Microsoft", 1986, Computer, ["rom", "mx2", "dsk"]),
+    sys!("dos", "DOS", "Microsoft", 1981, Computer, ["exe", "com", "bat", "dosz"]),
+    sys!("atari5200", "Atari 5200", "Atari", 1982, Console, ["a52", "bin"]),
+    sys!("atari800", "Atari 800", "Atari", 1979, Computer, ["atr", "xex", "cas", "bin"]),
+    sys!("jaguar", "Atari Jaguar", "Atari", 1993, Console, ["j64", "jag", "rom"]),
+    sys!("jaguarcd", "Atari Jaguar CD", "Atari", 1995, Console, ["cue", "chd"]),
+    sys!("supergrafx", "PC Engine SuperGrafx", "NEC", 1989, Console, ["pce", "sgx"]),
+    sys!("pcfx", "PC-FX", "NEC", 1994, Console, ["cue", "chd"]),
+    sys!("neogeocd", "Neo-Geo CD", "SNK", 1994, Console, ["cue", "chd"]),
+    sys!("sc3000", "SC-3000", "Sega", 1983, Computer, ["sc"]),
+    sys!("naomi", "Naomi", "Sega", 1998, Arcade, ["lst", "bin", "dat"]),
+    sys!("naomi2", "Naomi 2", "Sega", 2001, Arcade, ["lst", "bin", "dat"]),
+    sys!("atomiswave", "Atomiswave", "Sammy", 2003, Arcade, ["lst", "bin", "dat"]),
+    sys!("model2", "Sega Model 2", "Sega", 1993, Arcade, []),
+    sys!("model3", "Sega Model 3", "Sega", 1996, Arcade, []),
+    sys!("3ds", "Nintendo 3DS", "Nintendo", 2011, Handheld, ["3ds", "cia", "cci", "cxi", "3dsx"]),
+    sys!("wiiu", "Wii U", "Nintendo", 2012, Console, ["wua", "wud", "wux", "rpx"]),
+    sys!("switch", "Nintendo Switch", "Nintendo", 2017, Console, ["nsp", "xci"]),
+    sys!("satellaview", "Satellaview", "Nintendo", 1995, Console, ["bs", "smc", "sfc"]),
+    sys!("sufami", "Sufami Turbo", "Nintendo", 1996, Console, ["st", "smc", "sfc"]),
+    sys!("sgb", "Super Game Boy", "Nintendo", 1994, Handheld, ["gb", "gbc"]),
+    sys!("pokemini", "Pokémon Mini", "Nintendo", 2001, Handheld, ["min"]),
+    sys!("gameandwatch", "Game & Watch", "Nintendo", 1980, Handheld, ["mgw"]),
+    sys!("ps3", "PlayStation 3", "Sony", 2006, Console, ["pkg", "iso"]),
+    sys!("ps4", "PlayStation 4", "Sony", 2013, Console, ["pkg"]),
+    sys!("psvita", "PlayStation Vita", "Sony", 2011, Handheld, ["vpk", "zip"]),
+    sys!("cdi", "Philips CD-i", "Philips", 1991, Console, ["cue", "chd", "iso"]),
+    sys!("odyssey2", "Odyssey 2 / Videopac", "Magnavox", 1978, Console, ["bin"]),
+    sys!("channelf", "Channel F", "Fairchild", 1976, Console, ["bin", "chf"]),
+    sys!("astrocade", "Astrocade", "Bally", 1977, Console, ["bin"]),
+    sys!("advision", "Adventure Vision", "Entex", 1982, Console, ["bin"]),
+    sys!("gamate", "Gamate", "Bit Corporation", 1990, Handheld, ["bin"]),
+    sys!("gamecom", "Game.com", "Tiger", 1997, Handheld, ["tgc", "bin"]),
+    sys!("gmaster", "Game Master", "Hartung", 1990, Handheld, ["bin"]),
+    sys!("megaduck", "Mega Duck", "Creatronic", 1993, Handheld, ["bin"]),
+    sys!("supervision", "Supervision", "Watara", 1992, Handheld, ["sv", "bin"]),
+    sys!("gp32", "GP32", "Gamepark", 2001, Handheld, ["smc", "fxe"]),
+    sys!("vsmile", "V.Smile", "VTech", 2004, Console, ["bin"]),
+    sys!("apple2", "Apple II", "Apple", 1977, Computer, ["dsk", "do", "po", "nib", "woz"]),
+    sys!("apple2gs", "Apple IIGS", "Apple", 1986, Computer, ["2mg", "dsk", "po"]),
+    sys!("macintosh", "Macintosh", "Apple", 1984, Computer, ["dsk", "img", "hfv"]),
+    sys!("c128", "Commodore 128", "Commodore", 1985, Computer, ["d64", "d71", "d81", "prg", "crt"]),
+    sys!("c20", "Commodore VIC-20", "Commodore", 1980, Computer, ["d64", "prg", "crt", "tap"]),
+    sys!("cplus4", "Commodore Plus/4", "Commodore", 1984, Computer, ["d64", "prg", "tap"]),
+    sys!("pet", "Commodore PET", "Commodore", 1977, Computer, ["d64", "prg", "tap"]),
+    sys!("amiga1200", "Amiga 1200", "Commodore", 1992, Computer, ["adf", "ipf", "lha", "hdf"]),
+    sys!("amigacd32", "Amiga CD32", "Commodore", 1993, Console, ["cue", "chd", "iso"]),
+    sys!("x68000", "Sharp X68000", "Sharp", 1987, Computer, ["dim", "hdf", "xdf", "m3u"]),
+    sys!("x1", "Sharp X1", "Sharp", 1982, Computer, ["dx1", "2d", "tap"]),
+    sys!("pc88", "NEC PC-8801", "NEC", 1981, Computer, ["d88", "m3u"]),
+    sys!("pc98", "NEC PC-9801", "NEC", 1982, Computer, ["d98", "fdi", "hdi", "m3u"]),
+    sys!("fmtowns", "FM Towns", "Fujitsu", 1989, Computer, ["cue", "chd", "iso"]),
+    sys!("msx2+", "MSX2+", "Microsoft", 1988, Computer, ["rom", "dsk"]),
+    sys!("msxturbor", "MSX Turbo R", "Microsoft", 1990, Computer, ["rom", "dsk"]),
+    sys!("coco", "TRS-80 Color Computer", "Tandy", 1980, Computer, ["cas", "dsk", "ccc"]),
+    sys!("trs80", "TRS-80", "Tandy", 1977, Computer, ["cas", "dsk"]),
+    sys!("zx81", "ZX81", "Sinclair", 1981, Computer, ["p", "tzx", "tap"]),
+    sys!("bbcmicro", "BBC Micro", "Acorn", 1981, Computer, ["ssd", "dsd", "uef"]),
+    sys!("electron", "Acorn Electron", "Acorn", 1983, Computer, ["ssd", "dsd", "uef"]),
+    sys!("archimedes", "Acorn Archimedes", "Acorn", 1987, Computer, ["adf"]),
+    sys!("atom", "Acorn Atom", "Acorn", 1979, Computer, ["atm", "tap", "uef"]),
+    sys!("dragon64", "Dragon 64", "Dragon Data", 1982, Computer, ["cas", "dsk", "vdk"]),
+    sys!("oricatmos", "Oric Atmos", "Tangerine", 1984, Computer, ["dsk", "tap"]),
+    sys!("thomson", "Thomson MO/TO", "Thomson", 1982, Computer, ["fd", "k7", "rom"]),
+    sys!("ti99", "TI-99/4A", "Texas Instruments", 1981, Computer, ["rpk", "bin"]),
+    sys!("samcoupe", "SAM Coupé", "MGT", 1989, Computer, ["dsk", "mgt", "sad"]),
+    sys!("gx4000", "Amstrad GX4000", "Amstrad", 1990, Console, ["cpr"]),
+    sys!("fbalpha", "FinalBurn Alpha", "Arcade", 2004, Arcade, []),
+    sys!("mame2003", "MAME 2003", "Arcade", 2003, Arcade, []),
+    sys!("mame2010", "MAME 2010", "Arcade", 2010, Arcade, []),
+    sys!("lcdgames", "LCD Games", "Varios", 1980, Handheld, []),
+    sys!("pico8", "PICO-8", "Lexaloffle", 2015, Computer, ["p8", "png"]),
+    sys!("tic80", "TIC-80", "Nesbox", 2017, Computer, ["tic"]),
+    sys!("lowresnx", "LowRes NX", "Timo Kloss", 2017, Computer, ["nx"]),
+    sys!("uzebox", "Uzebox", "Uze", 2008, Console, ["uze"]),
+    sys!("arduboy", "Arduboy", "Arduboy", 2015, Handheld, ["hex", "arduboy"]),
+    sys!("steam", "Steam", "Valve", 2003, Computer, []),
+    sys!("lutris", "Lutris", "Linux", 2010, Computer, []),
+    sys!("ports", "Ports", "Varios", 1993, Computer, ["sh"]),
+    sys!("quake", "Quake", "id Software", 1996, Computer, ["pak"]),
+    sys!("doom3", "Doom 3", "id Software", 2004, Computer, ["d3"]),
+    sys!("mame", "MAME", "Arcade", 1997, Arcade, []),
+    sys!("fbneo", "FinalBurn Neo", "Arcade", 2012, Arcade, []),
+    sys!("scummvm", "ScummVM", "LucasArts", 1987, Computer, ["scummvm", "svm"]),
+];
+
+pub fn lookup(name: &str) -> Option<&'static SystemDef> {
+    SYSTEMS.iter().find(|s| s.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique() {
+        let mut names: Vec<_> = SYSTEMS.iter().map(|s| s.name).collect();
+        names.sort();
+        let n = names.len();
+        names.dedup();
+        assert_eq!(n, names.len());
+    }
+
+    #[test]
+    fn lookup_batocera_names() {
+        assert_eq!(lookup("megadrive").unwrap().manufacturer, "Sega");
+        assert!(lookup("inexistente").is_none());
+    }
+}

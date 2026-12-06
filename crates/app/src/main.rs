@@ -1,0 +1,14 @@
+mod app;
+#[cfg(debug_assertions)]
+mod devhook;
+mod geom;
+mod gfx;
+mod input;
+mod ui;
+
+fn main() {
+    if let Err(e) = app::run() {
+        eprintln!("error: {e}");
+        std::process::exit(1);
+    }
+}

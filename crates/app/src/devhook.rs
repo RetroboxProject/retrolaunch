@@ -1,0 +1,67 @@
+//! Gancho de desarrollo (solo builds debug): prueba la UI sin mando.
+//! `RL_SCRIPT="PageDown,Right,A,shot=/ruta/a.png,quit"` pulsa botones lógicos y
+//! captura SOLO la ventana de la app.
+
+use retrolaunch_core::Button;
+use std::time::{Duration, Instant};
+
+pub enum Step {
+    Press(Button),
+    Shot(String),
+    Quit,
+}
+
+pub struct Script {
+    steps: Vec<Step>,
+    next_at: Instant,
+}
+
+fn parse_button(s: &str) -> Option<Button> {
+    use Button::*;
+    [Up, Down, Left, Right, A, B, X, Y, Start, Select, PageUp, PageDown, L2, R2]
+        .into_iter()
+        .find(|b| b.name().eq_ignore_ascii_case(s) || format!("{b:?}").eq_ignore_ascii_case(s))
+}
+
+pub enum Out {
+    Press(Button),
+    Shot(String),
+    Quit,
+}
+
+impl Script {
+    pub fn from_env() -> Option<Self> {
+        let raw = std::env::var("RL_SCRIPT").ok()?;
+        let steps = raw
+            .split(',')
+            .filter_map(|t| {
+                let t = t.trim();
+                if let Some(p) = t.strip_prefix("shot=") {
+                    Some(Step::Shot(p.to_string()))
+                } else if t == "quit" {
+                    Some(Step::Quit)
+                } else {
+                    parse_button(t).map(Step::Press)
+                }
+            })
+            .collect();
+        Some(Self { steps, next_at: Instant::now() + Duration::from_secs(2) })
+    }
+
+    pub fn tick(&mut self, ready: bool, busy: bool) -> Option<Out> {
+        if !ready || busy || Instant::now() < self.next_at || self.steps.is_empty() {
+            return None;
+        }
+        match self.steps.remove(0) {
+            Step::Press(b) => {
+                self.next_at = Instant::now() + Duration::from_millis(700);
+                Some(Out::Press(b))
+            }
+            Step::Shot(p) => {
+                self.next_at = Instant::now() + Duration::from_millis(400);
+                Some(Out::Shot(p))
+            }
+            Step::Quit => Some(Out::Quit),
+        }
+    }
+}
