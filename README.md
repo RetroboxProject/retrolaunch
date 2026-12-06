@@ -96,7 +96,8 @@ level; wired pads show none). Both refresh every 10 s on the service worker, nev
 
 ## Applications
 
-Dock → Applications opens a card over the dashboard with every `.desktop` app found in
+Dock → Applications opens a page laid out like a gamelist (title line with position and style,
+the same list/grid widgets) with every `.desktop` app found in
 the XDG data dirs (icon and name, as a grid or a list; X switches and the choice is saved as
 `apps_view`). Only PNG/JPEG icons are drawn for now (others get a coloured initial).
 
