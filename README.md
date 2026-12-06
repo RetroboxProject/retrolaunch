@@ -42,10 +42,10 @@ Gamepads are read through the raw SDL joystick API and mapped with EmulationStat
 `<config>/es_input.cfg`), so both frontends share one setup. Unknown devices fall back to
 the SDL game controller database. If a joystick has no configuration, pressing a button on it
 opens the "hold a button to configure" popup (never triggered by the keyboard), followed by
-the input-by-input mapper (hold an input to skip it). Settings → Controllers lets you remap
+the input-by-input mapper (hold an input to skip it). Dock → Controllers lets you remap
 any gamepad or the keyboard.
 
-Settings → Controllers → Players shows one card per gamepad in player order (the order passed to
+Dock → Controllers → Players shows one card per gamepad in player order (the order passed to
 `retrobox-launch` as `-p1…`, `-p2…`). Press A to pick a card up, move it with the d-pad to swap
 players, X to remap that pad. Pressing a pad's HOTKEY (or SELECT if it has none) highlights its
 card. The order is saved in `config.toml` (`player_order`, keyed by GUID so identical pads keep

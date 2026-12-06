@@ -39,7 +39,7 @@ impl TileKind {
     }
 }
 
-pub const ROWS: usize = 4;
+pub const ROWS: usize = 2;
 
 /// Initial layout (to be configurable from a file in the future).
 pub fn default_tiles() -> Vec<TileKind> {
@@ -110,20 +110,21 @@ mod tests {
 
     #[test]
     fn packs_without_overlap() {
-        let p = layout(&[TileSize::Wide, TileSize::Medium, TileSize::Wide, TileSize::Small]);
+        let p = layout(&[TileSize::Wide, TileSize::Wide, TileSize::Medium, TileSize::Small]);
         assert_eq!((p[0].col, p[0].row), (0, 0));
         assert_eq!((p[1].col, p[1].row), (0, 1));
-        assert_eq!((p[2].col, p[2].row), (0, 3));
-        assert_eq!((p[3].col, p[3].row), (2, 0));
+        assert_eq!((p[2].col, p[2].row), (2, 0));
+        assert_eq!((p[3].col, p[3].row), (4, 0));
     }
 
     #[test]
     fn focus_moves_spatially() {
-        let cells = layout(&[TileSize::Wide, TileSize::Medium, TileSize::Wide]);
+        let cells = layout(&[TileSize::Wide, TileSize::Wide, TileSize::Medium]);
         assert_eq!(navigate(&cells, 0, Button::Down), Some(1));
-        assert_eq!(navigate(&cells, 1, Button::Down), Some(2));
-        assert_eq!(navigate(&cells, 2, Button::Up), Some(1));
+        assert_eq!(navigate(&cells, 1, Button::Up), Some(0));
+        assert_eq!(navigate(&cells, 0, Button::Right), Some(2));
+        assert_eq!(navigate(&cells, 2, Button::Left), Some(0));
         assert_eq!(navigate(&cells, 0, Button::Up), None);
-        assert_eq!(navigate(&cells, 0, Button::Right), None);
+        assert_eq!(navigate(&cells, 1, Button::Down), None);
     }
 }

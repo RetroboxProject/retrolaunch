@@ -22,15 +22,17 @@ pub enum Tab {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DockItem {
     Apps,
+    Controllers,
     Settings,
     Power,
 }
 
 impl DockItem {
-    pub const ALL: [DockItem; 3] = [DockItem::Apps, DockItem::Settings, DockItem::Power];
+    pub const ALL: [DockItem; 4] = [DockItem::Apps, DockItem::Controllers, DockItem::Settings, DockItem::Power];
     pub fn label(self) -> &'static str {
         match self {
             DockItem::Apps => "Applications",
+            DockItem::Controllers => "Controllers",
             DockItem::Settings => "Settings",
             DockItem::Power => "Power",
         }
@@ -49,7 +51,7 @@ pub enum MenuKind {
     GameOptions,
     Settings,
     SystemSort,
-    /// Gamepad list (Settings → Controllers).
+    /// Gamepad list (dock → Controllers).
     Controllers,
     Apps,
     Power,
@@ -405,6 +407,7 @@ impl Model {
             Button::A => {
                 let kind = match DockItem::ALL[i] {
                     DockItem::Apps => MenuKind::Apps,
+                    DockItem::Controllers => MenuKind::Controllers,
                     DockItem::Settings => MenuKind::Settings,
                     DockItem::Power => MenuKind::Power,
                 };
@@ -571,7 +574,6 @@ impl Model {
                         ToggleRetrobox,
                     ));
                 }
-                v.push(MenuItem::new("Controllers", Open(MenuKind::Controllers)));
                 v.push(MenuItem::new("Network, Bluetooth, display, audio… (pending)", Nothing));
                 v
             }
@@ -871,7 +873,7 @@ mod tests {
         // Dashboard: go down past the tiles → dock
         f.press(&[Down, Down, Down]);
         assert!(matches!(f.model.focus, Focus::Dock(0)));
-        f.press(&[Right, Right, A]); // Power
+        f.press(&[Right, Right, Right, A]); // Power
         assert_eq!(f.model.menus.last().unwrap().kind, MenuKind::Power);
         f.press(&[Down, A]); // Shut down → confirmation
         assert!(matches!(f.model.menus.last().unwrap().kind, MenuKind::ConfirmPower(PowerAction::Shutdown)));
