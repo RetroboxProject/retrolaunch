@@ -429,18 +429,22 @@ impl Locations {
 }
 
 /// Directories of feature YAML files: the configured ones last, so they win.
-pub fn feature_layers(paths: &crate::Paths, retrobox_root: Option<&Path>, user_config: &Path) -> Vec<PathBuf> {
-    let mut v = match retrobox_root {
-        Some(root) => default_layers(root, user_config),
+pub fn feature_layers(paths: &crate::Paths, retrobox: Option<(&Path, Option<&Path>)>, user_config: &Path) -> Vec<PathBuf> {
+    let mut v = match retrobox {
+        Some((root, sysconf)) => default_layers(root, sysconf, user_config),
         None => vec![user_config.join("emulator_options")],
     };
     v.extend(paths.features_dirs.iter().cloned());
     v
 }
 
-/// `<root>/share/emulator_options`, `/etc/retrobox/emulator_options`, then the user's.
-pub fn default_layers(retrobox_root: &Path, user_config: &Path) -> Vec<PathBuf> {
-    vec![retrobox_root.join("share/emulator_options"), "/etc/retrobox/emulator_options".into(), user_config.join("emulator_options")]
+/// `<root>/share/emulator_options`, `<sysconf>/emulator_options` (when Retrobox's system
+/// configuration folder is known), then the user's.
+pub fn default_layers(retrobox_root: &Path, sysconf: Option<&Path>, user_config: &Path) -> Vec<PathBuf> {
+    let mut v = vec![retrobox_root.join("share/emulator_options")];
+    v.extend(sysconf.map(|d| d.join("emulator_options")));
+    v.push(user_config.join("emulator_options"));
+    v
 }
 
 #[cfg(test)]
@@ -582,9 +586,10 @@ core_features:
 
     /// Reads an installed Retrobox: `cargo test -p retrolaunch-core -- --ignored --nocapture`.
     #[test]
-    #[ignore = "needs /opt/retrobox"]
+    #[ignore = "needs a Retrobox install (RETROBOX_ROOTDIR)"]
     fn real_retrobox_files_parse() {
-        let c = FeatureCatalog::load(&["/opt/retrobox/share/emulator_options".into()]);
+        let Some(root) = std::env::var_os("RETROBOX_ROOTDIR") else { return };
+        let c = FeatureCatalog::load(&[std::path::PathBuf::from(root).join("share/emulator_options")]);
         let f = c.features_for("flycast", "", "dreamcast");
         println!("{} shared, flycast/dreamcast: {:?}", c.shared.len(), keys(&f));
         assert!(!c.is_empty() && f.iter().any(|x| x.key == "bezel"));

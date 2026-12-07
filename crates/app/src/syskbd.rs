@@ -9,11 +9,19 @@ use std::process::Command;
 /// Retrobox's tool, under the name of its source repository or the one it is installed as.
 const PROGRAMS: [&str; 2] = ["retrobox-system-settings", "retrobox-system"];
 
-/// The program, in `PATH`, `~/.local/bin`, `/usr/bin` or Retrobox's own `/opt/retrobox/bin`.
+/// Retrobox's installation root, once known: its `bin` is searched after `PATH`.
+static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+
+/// Tells where Retrobox is installed (nothing: only `PATH` is searched).
+pub fn init(root: Option<PathBuf>) {
+    let _ = ROOT.set(root);
+}
+
+/// The program, in `PATH` or in Retrobox's own `bin` folder.
 fn program() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
     let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
-    let dirs: Vec<PathBuf> = path.into_iter().chain(home).chain([PathBuf::from("/usr/bin"), PathBuf::from("/opt/retrobox/bin")]).collect();
+    let own = ROOT.get().cloned().flatten().map(|r| r.join("bin"));
+    let dirs: Vec<PathBuf> = path.into_iter().chain(own).collect();
     PROGRAMS.iter().find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()))
 }
 

@@ -93,7 +93,8 @@ pub struct Config {
     /// A line of help under each menu entry (one switch for the whole program).
     pub menu_help: bool,
     /// Legacy single ROMs folder: no longer written (each system's folder is its `path` in
-    /// `catalog.ini`); it only seeds those paths. Retrobox's own ROMs folder is set here at start-up.
+    /// `catalog.ini`); it only seeds those paths. Empty by default (the app then uses `roms` in the launcher's data
+    /// directory); Retrobox's own ROMs folder is set here at start-up.
     #[serde(skip_serializing)]
     pub roms_dir: PathBuf,
     /// Theme id (`light`, `dark` or a folder in `<config>/themes`).
@@ -121,7 +122,7 @@ impl Default for Config {
             apps_view: AppsStyle::default(),
             gamelist_view: ViewStyle::default(),
             menu_help: true,
-            roms_dir: PathBuf::from("/var/penguintb/juegos/roms"),
+            roms_dir: PathBuf::new(),
             theme: "dark".to_string(),
             retrobox_integration: true,
             wallpaper: None,

@@ -14,22 +14,44 @@ use std::path::{Path, PathBuf};
 pub struct Install {
     /// Installation root (contains `bin/retrobox-launch` and `share/systems`).
     pub root: PathBuf,
+    /// Retrobox's system configuration folder (what it calls `RETROBOX_SYSCONFDIR`), as Retrobox
+    /// itself reports it; `None` when it could not be found out.
+    pub sysconf: Option<PathBuf>,
 }
 
 impl Install {
     /// Returns the installation if `root` looks like one.
     pub fn at(root: &Path) -> Option<Self> {
-        root.join("bin/retrobox-launch").is_file().then(|| Self { root: root.to_path_buf() })
+        root.join("bin/retrobox-launch").is_file().then(|| Self { root: root.to_path_buf(), sysconf: None })
     }
 
-    /// Looks in `RETROBOX_ROOT`, then the usual locations.
+    /// Finds Retrobox without assuming where it is installed: the root Retrobox exports
+    /// (`RETROBOX_ROOTDIR`, or `RETROBOX_ROOT`), else where the `retrobox` program on `PATH` really is.
     pub fn discover() -> Option<Self> {
-        if let Some(root) = std::env::var_os("RETROBOX_ROOT").map(PathBuf::from) {
-            if let Some(found) = Self::at(&root) {
-                return Some(found);
-            }
-        }
-        ["/opt/retrobox", "/usr/lib/retrobox", "/usr"].iter().find_map(|p| Self::at(Path::new(p)))
+        let from_env = ["RETROBOX_ROOTDIR", "RETROBOX_ROOT"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).find_map(|r| Self::at(&r));
+        let found = from_env.or_else(|| {
+            let path = std::env::var_os("PATH")?;
+            std::env::split_paths(&path).find_map(|dir| {
+                ["retrobox", "retrobox-launch"].iter().find_map(|name| {
+                    let real = std::fs::canonicalize(dir.join(name)).ok()?;
+                    Self::at(real.parent()?.parent()?)
+                })
+            })
+        })?;
+        let sysconf = std::env::var_os("RETROBOX_SYSCONFDIR").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty()).or_else(|| found.exported("RETROBOX_SYSCONFDIR"));
+        Some(Self { sysconf, ..found })
+    }
+
+    /// One of the `RETROBOX_*` directories Retrobox resolves, asked of its own `retrobox.paths`
+    /// module (the same one its shell tools use).
+    fn exported(&self, name: &str) -> Option<PathBuf> {
+        let out = std::process::Command::new("python3").args(["-m", "retrobox.paths"]).env("PYTHONPATH", self.root.join("lib")).output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('=').map(|v| PathBuf::from(v.trim())))
+    }
+
+    /// `<sysconf>/<name>`, when the system configuration folder is known.
+    pub fn sysconf_join(&self, name: &str) -> Option<PathBuf> {
+        self.sysconf.as_ref().map(|d| d.join(name))
     }
 
     pub fn launcher(&self) -> PathBuf {
@@ -72,9 +94,9 @@ impl Ini {
     }
 
     /// Loads Retrobox's layers: system file, its `.d` drop-ins, then the user's.
-    pub fn load(system_dir: &Path, user_dir: &Path) -> Self {
+    pub fn load(system_dir: Option<&Path>, user_dir: &Path) -> Self {
         let mut ini = Self::default();
-        for dir in [system_dir, user_dir] {
+        for dir in system_dir.into_iter().chain([user_dir]) {
             ini.merge_file(&dir.join("retrobox.ini"));
             for f in crate::layers::dropins(&dir.join("retrobox.ini"), "ini") {
                 ini.merge_file(&f);

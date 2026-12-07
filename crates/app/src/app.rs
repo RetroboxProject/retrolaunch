@@ -1119,17 +1119,21 @@ pub fn run() -> Result<(), String> {
             roms_from_cli = true;
         }
     }
+    // No ROMs folder given (neither an old `roms_dir` nor the command line): the launcher's own data directory.
+    if config.roms_dir.as_os_str().is_empty() {
+        config.roms_dir = dirs.data.join("roms");
+    }
     // Retrobox integration (changes need a restart): its catalog, roms_dir and hidden systems.
     let retrobox_user = dirs.config.parent().map(|p| p.join("retrobox")).unwrap_or_default();
     let elsewhere: Vec<(String, std::path::PathBuf)>;
     let (install, catalog, ignored) = match Install::discover().filter(|_| config.retrobox_integration && platform.retrobox_available()) {
         Some(inst) => {
-            let ini = retrobox::Ini::load(std::path::Path::new("/etc/retrobox"), &retrobox_user);
+            let ini = retrobox::Ini::load(inst.sysconf.as_deref(), &retrobox_user);
             let folders = retrobox::Folders::resolve(&ini, &inst.root);
             if !roms_from_cli {
                 config.roms_dir = folders.roms.clone();
             }
-            let layers = [inst.systems_dir(), "/etc/retrobox/systems".into(), retrobox_user.join("systems")];
+            let layers: Vec<std::path::PathBuf> = [Some(inst.systems_dir()), inst.sysconf_join("systems"), Some(retrobox_user.join("systems"))].into_iter().flatten().collect();
             let mut cat = retrobox::load_catalog(&layers);
             if cat.is_empty() {
                 cat = SystemCatalog::load_or_seed(&catalog_path, None);
@@ -1226,7 +1230,7 @@ pub fn run() -> Result<(), String> {
         }
     });
 
-    let features = FeatureCatalog::load(&features::feature_layers(&config.paths, install.as_ref().map(|i| i.root.as_path()), &retrobox_user));
+    let features = FeatureCatalog::load(&features::feature_layers(&config.paths, install.as_ref().map(|i| (i.root.as_path(), i.sysconf.as_deref())), &retrobox_user));
     let retrobox_data = install.is_some().then(|| dirs.data.parent().map(|p| p.join("retrobox"))).flatten();
     let feature_locations = Locations::resolve(&config.paths, retrobox_data.as_deref(), &dirs.data);
     let retrobox_es = install.is_some().then(|| retrobox_user.join("frontend/.emulationstation")).filter(|d| d.is_dir());
@@ -1302,6 +1306,7 @@ pub fn run() -> Result<(), String> {
         feature_store,
     };
     if st.retrobox_on {
+        crate::syskbd::init(st.install.as_ref().map(|i| i.root.clone()));
         st.model.keyboard = crate::syskbd::load();
         if let Some(k) = &st.model.keyboard {
             retrolaunch_core::vkeyboard::set_layout(retrolaunch_core::vkeyboard::Layout::from_xkb(&k.layout));

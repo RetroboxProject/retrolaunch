@@ -18,8 +18,7 @@ and `core::nav::Model` answers with the new state and `Effect`s.
 
 Themes: see `docs/themes.md`. Bundled font: Noto Sans (SIL OFL), see `crates/app/assets/fonts/NOTICE.txt`.
 
-Run: `cargo run -- [--fullscreen] [roms_path]` (defaults to `/var/penguintb/juegos/roms`,
-configurable in `~/.config/retrolaunch/config.toml`).
+Run: `cargo run -- [--fullscreen] [roms_path]` (the ROMs folder, used to seed the paths of `catalog.ini` the first time, defaults to `roms` in the launcher's data directory; afterwards each system's folder is its `path` in `~/.config/retrolaunch/catalog.ini`).
 
 UI behaviour: only the d-pad/arrows (and the on-screen keyboard) repeat while held; A, Enter, Start
 and clicks act once per press. Every modal has buttons under it (Back/Cancel, Save/Accept) that work
@@ -39,7 +38,7 @@ it is active the launcher opens as a borderless "windowed fullscreen" and ignore
 window manager's close request (Alt+F4); SIGTERM still ends it.
 
 With `retrobox_integration = true` (Linux desktop, restart required) the launcher
-finds Retrobox (`$RETROBOX_ROOT`, `/opt/retrobox`, …), reads its layered
+finds Retrobox (the root it exports as `RETROBOX_ROOTDIR`, else where the `retrobox` program on `PATH` really is) and asks its own `retrobox.paths` module for its system configuration folder (`RETROBOX_SYSCONFDIR`), reads its layered
 `retrobox.ini` (`roms_dir`, `ignore_systems`) and the system YAML catalog, and
 launches with `retrobox-launch -system … -rom … -pNindex/guid/name/devicepath/…
 -gameinfoxml …`. Emulator/core can be overridden per system or per game from the
@@ -183,11 +182,11 @@ by hand in `config.toml` (there is no GUI for it):
 
 ```toml
 [paths]
-settings_file    = "/home/me/.config/retrolaunch/game_settings.ini"
-collections_dir  = "/home/me/.config/retrobox/frontend/.emulationstation/collections"
-shaders_dir      = "/home/me/.local/share/retrobox/shaders"       # <dir>/configs/<set>/rendering-defaults.yml
-decorations_dirs = ["/home/me/.local/share/retrobox/decorations", "/usr/share/retrobox/decorations"]
-features_dirs    = ["/home/me/my-features"]                       # extra emulator_options YAML
+settings_file    = "~/.config/retrolaunch/game_settings.ini"
+collections_dir  = "~/.config/retrobox/frontend/.emulationstation/collections"
+shaders_dir      = "~/.local/share/retrobox/shaders"       # <dir>/configs/<set>/rendering-defaults.yml
+decorations_dirs = ["~/.local/share/retrobox/decorations", "/path/to/more/decorations"]
+features_dirs    = ["~/my-features"]                       # extra emulator_options YAML
 ```
 
 Anything left out falls back to Retrobox's folders (or the launcher's own
@@ -259,7 +258,7 @@ pages are all drawn from the same `Item` description, so new screens can reuse t
 - **Game settings / Additional settings:** boolean options are switches, features are grouped into submenus (as in EmulationStation) and duplicated keys appear once.
 - **Start menu:** has no Back button (Start, B or a click outside close it); The menu has two sections: **Frontend** (Frontend settings, Scraping, Collections and game lists, Game settings) and **System** (controllers, keyboard with Retrobox, network, Bluetooth, audio, display, ). *Frontend settings* holds the launcher's own options (theme, default view). Shutting down is only in the dock. A click outside any popup goes back one level (or closes a first-level menu); the date picker and value lists replace the page behind them.
 - **Text fields:** the on-screen keyboard field grows downwards (up to 86% of the screen height); the physical keyboard types into it.
-- **Keyboard (Retrobox only):** Main menu → Keyboard is a submenu with two rows, as in Retrobox's EmulationStation: *Layout* (the language: Spanish, English…) and *Variant* (the variants of the layout in use, or Default). The tool is `retrobox-system-settings keyboard` (or `retrobox-system keyboard`, found in `PATH`, `~/.local/bin`, `/usr/bin` or `/opt/retrobox/bin`); picking a layout resets the variant. The on-screen keyboard follows the chosen layout, and the change applies to the session after a restart.
+- **Keyboard (Retrobox only):** Main menu → Keyboard is a submenu with two rows, as in Retrobox's EmulationStation: *Layout* (the language: Spanish, English…) and *Variant* (the variants of the layout in use, or Default). The tool is `retrobox-system-settings keyboard` (or `retrobox-system keyboard`, found in `PATH` or in Retrobox's own `bin`); picking a layout resets the variant. The on-screen keyboard follows the chosen layout, and the change applies to the session after a restart.
 - **Scraping menu** (Main menu → Frontend → Scraping), laid out like EmulationStation's: tabs **SCRAPE** (source, games to scrape for, recently scraped filter, systems included, *Scrape now* = Start), **OPTIONS** (image/box/logo source, region, overwrite switches, what to scrape) and **ACCOUNTS** (ScreenScraper user/password, SteamGridDB key). L1/R1 or a click change the tab. The settings are the `[scraper]` section of `config.toml`. A bulk scrape runs in the background with a progress notice and writes `scrapedate` to each game.
 - **Settings pages:** an audio card toggles the mute of its device; the network page has one card per interface (a Wi-Fi card opens the network list); a Bluetooth device card connects/disconnects (pairing first when needed); the display page has *Cancel* / *Apply* buttons (applied with `wlr-randr` or `xrandr`).
 - **Retrobox ROM folders:** with Retrobox active each system's folder is resolved as Retrobox does: the YAML `path` (placeholders `{data}`, `{roms}`, `{screenshots}`, `{recordings}`, `{share}`, `{root}`), the stores' own folder for `steam`/`lutris`/`heroic` with `<system>_sync = on-base-dir`, else `<roms_dir>/<system>`; `roms_dir` and `data_dir` come from `retrobox.ini` (quotes, comments, `~` and `$VARS` are cleaned) with Retrobox's defaults.
