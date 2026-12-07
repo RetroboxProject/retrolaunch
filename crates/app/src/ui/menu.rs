@@ -30,6 +30,7 @@ fn icon_of(action: &MenuAction) -> Option<Svg> {
             MenuKind::Main => Svg::List,
             MenuKind::GameOptions => Svg::List,
             MenuKind::Settings => Svg::Settings,
+            MenuKind::Keyboard => Svg::Keyboard,
             MenuKind::SystemSort => Svg::ArrowUp,
             MenuKind::Power => Svg::Power,
             MenuKind::ConfirmPower(a) => power(a),

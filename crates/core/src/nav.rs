@@ -61,6 +61,8 @@ pub enum MenuKind {
     Main,
     GameOptions,
     Settings,
+    /// The system keyboard: its layout (the language) and the variant of that layout.
+    Keyboard,
     SystemSort,
     Power,
     ConfirmPower(PowerAction),
@@ -1495,6 +1497,7 @@ impl Model {
             MenuKind::Main => "MAIN MENU".into(),
             MenuKind::GameOptions => "OPTIONS".into(),
             MenuKind::Settings => "FRONTEND SETTINGS".into(),
+            MenuKind::Keyboard => "KEYBOARD".into(),
             MenuKind::SystemSort => "SORT SYSTEMS".into(),
             MenuKind::Power => "POWER".into(),
             MenuKind::ConfirmPower(a) => format!("{}?", a.label().to_uppercase()),
@@ -1515,10 +1518,8 @@ impl Model {
                 v.push(MenuItem::new("Scraping", OpenScraper));
                 // System options sit at this level, after the frontend's own settings.
                 let mut system = Vec::new();
-                if let (true, Some(k)) = (retrobox, self.keyboard.as_ref()) {
-                    let mut item = MenuItem::new(format!("Keyboard layout ({})", k.layout), OpenChoice(ChoiceKind::KeyboardLayout));
-                    item.submenu = true;
-                    system.push(item);
+                if let (true, Some(_)) = (retrobox, self.keyboard.as_ref()) {
+                    system.push(MenuItem::new("Keyboard", Open(MenuKind::Keyboard)));
                 }
                 system.push(MenuItem::new("Controllers", OpenPlayers));
                 for (page, label) in [(Page::Network, "Network"), (Page::Bluetooth, "Bluetooth"), (Page::Audio, "Audio"), (Page::Display, "Display")] {
@@ -1535,6 +1536,15 @@ impl Model {
                 }
                 v.extend(system);
                 v
+            }
+            MenuKind::Keyboard => {
+                let (layout, variant) = self.keyboard.as_ref().map(|k| (k.layout.clone(), k.variant.clone())).unwrap_or_default();
+                let name = self.keyboard.as_ref().and_then(|k| k.layouts.iter().find(|(c, _)| *c == layout)).map_or(layout.clone(), crate::keyboard::label);
+                let mut layout_item = MenuItem::with("Layout", name, OpenChoice(ChoiceKind::KeyboardLayout));
+                layout_item.submenu = true;
+                let mut variant_item = MenuItem::with("Variant", if variant.is_empty() { "Default".to_string() } else { variant }, OpenChoice(ChoiceKind::KeyboardVariant));
+                variant_item.submenu = true;
+                vec![layout_item, variant_item]
             }
             MenuKind::Settings => {
                 let theme_name = env.themes.iter().find(|t| t.id == config.theme).map_or(config.theme.as_str(), |t| t.name.as_str());
@@ -1728,14 +1738,15 @@ impl Model {
         }
     }
 
-    /// Offers the variants of the layout just picked. Returns `false` when it has none
-    /// (the app then sets the layout straight away).
+    /// Offers the variants of the layout in use. Returns `false` when it has none.
     pub fn show_keyboard_variants(&mut self, variants: Vec<(String, String)>) -> bool {
         if variants.is_empty() {
             return false;
         }
+        let current = self.keyboard.as_ref().map(|k| k.variant.as_str()).unwrap_or_default();
+        let at = variants.iter().position(|(c, _)| c == current).map_or(0, |p| p + 1);
         self.kb_variants = variants;
-        self.menus.push(MenuState { kind: MenuKind::Choice(ChoiceKind::KeyboardVariant), cursor: 0 });
+        self.menus.push(MenuState { kind: MenuKind::Choice(ChoiceKind::KeyboardVariant), cursor: at });
         true
     }
 
@@ -1811,8 +1822,8 @@ impl Model {
             }
             ChoiceKind::KeyboardLayout => {
                 let Some((code, _)) = self.keyboard.as_ref().and_then(|k| k.layouts.get(i)).cloned() else { return };
-                self.kb_layout = code.clone();
-                fx.push(Effect::KeyboardVariants(code));
+                // A new layout starts without a variant; the Variant row picks one for it.
+                fx.push(Effect::SetKeyboard { layout: code, variant: String::new() });
             }
             ChoiceKind::KeyboardVariant => {
                 let variant = i.checked_sub(1).and_then(|p| self.kb_variants.get(p)).map(|(c, _)| c.clone()).unwrap_or_default();
@@ -1978,6 +1989,11 @@ impl Model {
                         v.cursor = v.order.iter().position(|&i| games::initial(&sys.games[i].name) == letter).unwrap_or(v.cursor);
                     }
                 }
+            }
+            MenuAction::OpenChoice(ChoiceKind::KeyboardVariant) => {
+                // The variants of the layout in use come from the system tool: the app lists them.
+                self.kb_layout = self.keyboard.as_ref().map(|k| k.layout.clone()).unwrap_or_default();
+                fx.push(Effect::KeyboardVariants(self.kb_layout.clone()));
             }
             MenuAction::OpenChoice(kind) => {
                 let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
@@ -2363,22 +2379,29 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_layout_is_offered_with_retrobox_and_picking_asks_for_variants() {
+    fn keyboard_is_a_submenu_with_layout_and_variant_rows() {
         let mut f = Fx::new();
         f.model.keyboard = Some(crate::keyboard::Layouts { layouts: vec![("es".into(), "Spanish".into()), ("us".into(), "English (US)".into())], layout: "us".into(), variant: String::new() });
         let env = |retrobox| MenuEnv { config: &f.config, power: &[], retrobox, themes: &[], systems: &f.systems, pads: &[], caps: Capabilities::default() };
-        let has = |retrobox| f.model.menu_items(MenuKind::Main, &env(retrobox)).iter().any(|i| i.label.starts_with("Keyboard layout"));
+        let has = |retrobox| f.model.menu_items(MenuKind::Main, &env(retrobox)).iter().any(|i| i.label == "Keyboard");
         assert!(has(true) && !has(false));
+        let rows = f.model.menu_items(MenuKind::Keyboard, &env(true));
+        assert_eq!(rows.iter().map(|r| r.label.as_str()).collect::<Vec<_>>(), ["Layout", "Variant"]);
+        assert_eq!(rows[1].value.as_deref(), Some("Default"));
         let (labels, at) = f.model.choices(ChoiceKind::KeyboardLayout, &env(true));
         assert_eq!((labels[0].as_str(), at), ("Spanish (es)", 1));
         let mut ctx = Ctx { systems: &mut f.systems, config: &mut f.config, power: &[], retrobox_available: true, themes: &[], pads: &[], caps: Capabilities::default(), seed: 0 };
         let mut fx = Vec::new();
         f.model.pick(ChoiceKind::KeyboardLayout, 0, &mut ctx, &mut fx);
-        assert_eq!(fx, vec![Effect::KeyboardVariants("es".into())]);
+        assert_eq!(fx, vec![Effect::SetKeyboard { layout: "es".into(), variant: String::new() }]);
+        // The variants are those of the layout in use.
+        let mut fx = Vec::new();
+        f.model.apply(MenuAction::OpenChoice(ChoiceKind::KeyboardVariant), &mut ctx, &mut fx);
+        assert_eq!(fx, vec![Effect::KeyboardVariants("us".into())]);
         assert!(f.model.show_keyboard_variants(vec![("dvorak".into(), "Dvorak".into())]));
         let mut fx = Vec::new();
         f.model.pick(ChoiceKind::KeyboardVariant, 1, &mut ctx, &mut fx);
-        assert_eq!(fx, vec![Effect::SetKeyboard { layout: "es".into(), variant: "dvorak".into() }]);
+        assert_eq!(fx, vec![Effect::SetKeyboard { layout: "us".into(), variant: "dvorak".into() }]);
     }
 
     #[test]

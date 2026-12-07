@@ -1001,7 +1001,7 @@ impl State {
                 Effect::KeyboardVariants(layout) => {
                     let list = crate::syskbd::variants(&layout);
                     if !self.model.show_keyboard_variants(list) {
-                        self.set_keyboard(layout, String::new());
+                        self.toast(format!("The layout '{layout}' has no variants"));
                     }
                 }
                 Effect::SetKeyboard { layout, variant } => self.set_keyboard(layout, variant),
