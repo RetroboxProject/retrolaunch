@@ -3,6 +3,7 @@
 //! in the same card style as the menus.
 
 use super::card::{icon_for, CardSpec, Top, CARD_H};
+use super::frame::GroupSpec;
 use super::Ui;
 use crate::geom::{pt, Rect};
 use crate::gfx::{FontId, Gfx, Icon};
@@ -19,47 +20,37 @@ impl Ui {
             self.settings_dialogs(g, screen, s);
             return;
         }
-        g.fill_rrect(screen, 0.0, c.overlay);
+        self.dim(g, screen);
         let rows = s.rows();
         let row_h = 48.0 * k;
-        let max_rows = (((screen.h - 200.0 * k) / row_h).floor() as usize).clamp(3, 10);
+        let max_rows = (((screen.h - 260.0 * k) / row_h).floor() as usize).clamp(3, 10);
         let shown = rows.len().min(max_rows).max(1);
         let w = (680.0 * k).min(screen.w - 40.0 * k);
-        let head = 66.0 * k;
-        let foot = 52.0 * k;
-        let area = Rect::new(screen.x, screen.y, screen.w, screen.h - super::card::FOOTER_H * k);
-        let panel = Rect::from_center(area.center(), w, head + row_h * shown as f32 + foot);
-        self.panel(g, panel, self.theme.metrics.radius_card * k, opaque(c.surface));
-        g.text_anchored(s.title(), FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
+        // Modal buttons: Cancel/Back, and Apply on the display page (none while a dialog is open).
+        self.footer_labels = match (s.dialog.is_some(), s.page() == Some(retrolaunch_core::settings::Page::Display)) {
+            (true, _) => vec![],
+            (false, true) => vec![("Cancel", Footer::Back), (text::APPLY, Footer::Accept)],
+            (false, false) => vec![("Back", Footer::Back)],
+        };
+        let spec = [GroupSpec { heading: false, body: row_h * shown as f32 }];
+        let panel = self.modal_panel(g, screen, w, self.frame_h(self.stack_height(&spec)), s.title(), "");
+        let well = self.single_group(g, panel, None);
         if let Some(b) = s.busy() {
             g.text_anchored(b, FontId::Regular, 14.0 * k, c.text_dim, pt(panel.right() - 22.0 * k, panel.y + 34.0 * k), 1.0, 0.5);
         }
-        self.inset(g, Rect::new(panel.x + 8.0 * k, panel.y + head - 4.0 * k, panel.w - 16.0 * k, shown as f32 * row_h + 4.0 * k));
         let cursor = s.cursor().min(rows.len().saturating_sub(1));
         let first = cursor.saturating_sub(shown / 2).min(rows.len().saturating_sub(shown));
         if rows.is_empty() {
             let msg = if s.busy().is_some() { text::LOADING } else { text::NONE };
-            g.text_anchored(msg, FontId::Regular, 18.0 * k, c.text_dim, pt(panel.center().x, panel.y + head + row_h * 0.5), 0.5, 0.5);
+            g.text_anchored(msg, FontId::Regular, 18.0 * k, c.text_dim, pt(well.center().x, well.y + row_h * 0.5 + 4.0 * k), 0.5, 0.5);
         }
         for (n, row) in rows.iter().enumerate().skip(first).take(shown) {
-            let rect = Rect::new(panel.x + 14.0 * k, panel.y + head + (n - first) as f32 * row_h, panel.w - 28.0 * k, row_h - 4.0 * k);
+            let rect = Rect::new(well.x + 6.0 * k, well.y + 4.0 * k + (n - first) as f32 * row_h, well.w - 12.0 * k, row_h - 4.0 * k);
             self.setting_row(g, rect, row, n == cursor && self.footer_focus.is_none());
             self.hits.push((rect, Hit::Setting(n)));
         }
-        if rows.len() > shown {
-            let track = Rect::new(panel.right() - 8.0 * k, panel.y + head, 3.0 * k, row_h * shown as f32);
-            let h = track.h * shown as f32 / rows.len() as f32;
-            g.fill_rrect(Rect::new(track.x, track.y + track.h * first as f32 / rows.len() as f32, track.w, h), 1.5 * k, c.text_dim.with_alpha_mul(0.5));
-        }
-
-        // Modal buttons: Cancel/Back, and Apply on the display page.
-        if s.dialog.is_none() {
-            if s.page() == Some(retrolaunch_core::settings::Page::Display) {
-                self.footer(g, panel, &[("Cancel", Footer::Back), (text::APPLY, Footer::Accept)]);
-            } else {
-                self.footer(g, panel, &[("Back", Footer::Back)]);
-            }
-        }
+        let viewport = self.viewport(panel);
+        self.viewport_bar(g, viewport, rows.len() as f32 * row_h, first as f32 * row_h);
         self.settings_dialogs(g, screen, s);
     }
 
@@ -82,12 +73,21 @@ impl Ui {
     fn card_page(&mut self, g: &mut Gfx, screen: Rect, s: &Screen, page: &CardPage) {
         let (k, c) = (self.k, self.theme.colors.clone());
         let ctrl_h = 50.0 * k;
-        let controls_h = if page.controls.is_empty() { 0.0 } else { 14.0 * k + ctrl_h * page.controls.len() as f32 };
-        let h = 96.0 * k + CARD_H * k + controls_h + 30.0 * k;
+        self.dim(g, screen);
+        // The cards are a group of their own, the controls under them another: a submenu each, titled or not.
+        let mut specs = vec![GroupSpec { heading: false, body: CARD_H * k + 26.0 * k }];
+        if !page.controls.is_empty() {
+            specs.push(GroupSpec { heading: false, body: ctrl_h * page.controls.len() as f32 });
+        }
+        let h = self.frame_h(self.stack_height(&specs));
         let cards_w = (page.cards.len().clamp(2, 3) as f32) * 216.0 * k + 64.0 * k;
         let subtitle = s.busy().filter(|b| b != &text::LOADING).map_or(page.subtitle.as_str(), |b| b);
         let panel = self.modal_panel(g, screen, cards_w.max(640.0 * k), h, s.title(), subtitle);
-        let area = Rect::new(panel.x + 24.0 * k, panel.y + 84.0 * k, panel.w - 48.0 * k, CARD_H * k);
+        let placed = self.stack_place(self.viewport(panel), &specs, 0.0);
+        for p in &placed {
+            self.group_frame(g, p, None);
+        }
+        let area = Rect::new(placed[0].well.x + 8.0 * k, placed[0].well.y + 4.0 * k, placed[0].well.w - 16.0 * k, CARD_H * k + 18.0 * k);
         if page.cards.is_empty() {
             let msg = page.empty.as_deref().unwrap_or(text::NONE);
             g.text_anchored(msg, FontId::Bold, 22.0 * k, c.text_dim, area.center(), 0.5, 0.5);
@@ -108,21 +108,21 @@ impl Ui {
             self.draw_card(g, r, &spec);
             self.hits.push((r, Hit::Card(i)));
         }
-        let mut y = area.bottom() + 14.0 * k;
-        for (i, ctrl) in page.controls.iter().enumerate() {
-            let row = Row {
-                label: ctrl.label.clone(),
-                value: Some(ctrl.value.clone()),
-                kind: match ctrl.kind {
-                    ControlKind::Choice => RowKind::Choice,
-                    ControlKind::Slider(p) => RowKind::Slider(p),
-                    ControlKind::Toggle(on) => RowKind::Toggle(on),
-                },
-            };
-            let rect = Rect::new(panel.x + 24.0 * k, y, panel.w - 48.0 * k, ctrl_h - 4.0 * k);
-            self.setting_row(g, rect, &row, page.control == Some(i) && self.footer_focus.is_none());
-            self.hits.push((rect, Hit::Control(i)));
-            y += ctrl_h;
+        if let Some(well) = placed.get(1).map(|p| p.well) {
+            for (i, ctrl) in page.controls.iter().enumerate() {
+                let row = Row {
+                    label: ctrl.label.clone(),
+                    value: Some(ctrl.value.clone()),
+                    kind: match ctrl.kind {
+                        ControlKind::Choice => RowKind::Choice,
+                        ControlKind::Slider(p) => RowKind::Slider(p),
+                        ControlKind::Toggle(on) => RowKind::Toggle(on),
+                    },
+                };
+                let rect = Rect::new(well.x + 6.0 * k, well.y + 4.0 * k + i as f32 * ctrl_h, well.w - 12.0 * k, ctrl_h - 4.0 * k);
+                self.setting_row(g, rect, &row, page.control == Some(i) && self.footer_focus.is_none());
+                self.hits.push((rect, Hit::Control(i)));
+            }
         }
     }
 

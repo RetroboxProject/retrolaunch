@@ -94,6 +94,17 @@ The right pill shows connectivity (Ethernet / Wi-Fi / none), the machine's batte
 (`/sys/class/power_supply`, peripherals excluded) and a gauge under each gamepad icon (SDL battery
 level; wired pads show none). Both refresh every 10 s on the service worker, never blocking the UI.
 
+## Menus
+
+Every menu and page (Start menu and its submenus, Network/Bluetooth/Audio/Display, Controllers, game
+options, feature pages) is drawn in one frame (`ui/frame.rs`): the card with its title, then a stack of
+groups, each a submenu of its own — a heading above a shaded well that holds its entries — and the
+buttons under the card. Cards form a group, the controls or other rows under them another, titled or
+not; the scrollbar sits in a gutter beside the groups. Only the feature pages (the options read from
+the Retrobox YAML) have a help line; **Frontend settings → Help texts** (`menu_help` in `config.toml`)
+hides it. Controllers keeps "Configure keyboard" as a regular list row under the player cards, and the
+page stays open under the mapper. Every controller icon is the Controllers menu entry's one.
+
 ## Applications
 
 Dock → Applications opens a page laid out like a gamelist (no Back button: B or Start close it) (title line with position and style,

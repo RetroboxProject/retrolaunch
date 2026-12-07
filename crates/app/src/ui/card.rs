@@ -163,48 +163,6 @@ impl Ui {
     }
 
     /// A short list of values to pick from, over the page: A chooses, B cancels.
-    pub(super) fn pick_list(&mut self, g: &mut Gfx, screen: Rect, title: &str, options: &[String], cursor: usize) {
-        let (k, c) = (self.k, self.theme.colors.clone());
-        g.fill_rrect(screen, 0.0, c.overlay);
-        let row_h = 46.0 * k;
-        let visible = ((screen.h - 180.0 * k) / row_h).floor().max(3.0) as usize;
-        let shown = options.len().min(visible);
-        let first = cursor.saturating_sub(shown - 1).min(options.len() - shown);
-        let h = 70.0 * k + shown as f32 * row_h + 16.0 * k;
-        let area = Rect::new(screen.x, screen.y, screen.w, screen.h - FOOTER_H * k);
-        let panel = Rect::from_center(area.center(), (560.0 * k).min(screen.w - 40.0 * k), h);
-        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
-        g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
-        self.inset(g, Rect::new(panel.x + 8.0 * k, panel.y + 62.0 * k, panel.w - 16.0 * k, shown as f32 * row_h + 4.0 * k));
-        for (n, i) in (first..first + shown).enumerate() {
-            let r = Rect::new(panel.x + 14.0 * k, panel.y + 66.0 * k + n as f32 * row_h, panel.w - 28.0 * k, row_h - 4.0 * k);
-            if i == cursor {
-                g.fill_rrect(r, self.theme.metrics.radius_row * k, c.accent);
-            }
-            g.text_fit(&options[i], FontId::Regular, 19.0 * k, if i == cursor { c.accent_text } else { c.text }, r.shrink_xy(18.0 * k, 0.0), 0.0);
-            self.hits.push((r, Hit::FeaturePick(i)));
-        }
-        self.scrollbar(g, Rect::new(panel.right() - 10.0 * k, panel.y + 66.0 * k, 4.0 * k, shown as f32 * row_h - 4.0 * k), options.len() as f32, shown as f32, first as f32, c.text_dim);
-        self.footer(g, panel, &[("Cancel", Footer::Back)]);
-    }
-
-    pub(super) fn modal_panel(&mut self, g: &mut Gfx, screen: Rect, w: f32, h: f32, title: &str, subtitle: &str) -> Rect {
-        let (k, c) = (self.k, self.theme.colors.clone());
-        g.fill_rrect(screen, 0.0, c.overlay);
-        // Room under the panel for its buttons.
-        let room = FOOTER_H * k;
-        let area = Rect::new(screen.x, screen.y, screen.w, screen.h - room);
-        let panel = Rect::from_center(area.center(), w.min(screen.w - 40.0 * k), h.min(area.h - 30.0 * k));
-        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
-        let labels = std::mem::replace(&mut self.footer_labels, vec![("Back", Footer::Back)]);
-        self.footer(g, panel, &labels);
-        g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
-        if !subtitle.is_empty() {
-            g.text_anchored(subtitle, FontId::Regular, 15.0 * k, c.text_dim, pt(panel.center().x, panel.y + 62.0 * k), 0.5, 0.5);
-        }
-        panel
-    }
-
     /// Rectangles for `n` cards in one horizontal row inside `area`, centered when
     /// they all fit and scrolled to keep `cursor` visible otherwise (with edge
     /// chevrons when more cards lie off to either side). Returns `(index, rect)`.

@@ -90,6 +90,8 @@ pub struct Config {
     pub apps_view: AppsStyle,
     /// Default view of the game lists.
     pub gamelist_view: ViewStyle,
+    /// A line of help under each menu entry (one switch for the whole program).
+    pub menu_help: bool,
     pub roms_dir: PathBuf,
     /// Theme id (`light`, `dark` or a folder in `<config>/themes`).
     pub theme: String,
@@ -115,6 +117,7 @@ impl Default for Config {
             systems: crate::sysconfig::SystemSettings::default(),
             apps_view: AppsStyle::default(),
             gamelist_view: ViewStyle::default(),
+            menu_help: true,
             roms_dir: PathBuf::from("/var/penguintb/juegos/roms"),
             theme: "dark".to_string(),
             retrobox_integration: true,

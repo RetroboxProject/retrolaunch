@@ -6,6 +6,7 @@ mod calendar;
 mod card;
 mod chrome;
 mod features;
+mod frame;
 mod gamemenu;
 mod games;
 mod dialog;
@@ -63,6 +64,10 @@ pub struct Ui {
     modal_from: Option<usize>,
     /// The modal button the pad/keyboard focus is on (copied from the model each frame).
     footer_focus: Option<usize>,
+    /// Help lines under the menus are on (copied from the config each frame).
+    help_on: bool,
+    /// Height kept under the groups for a help line on the page being drawn (0: none).
+    help_space: f32,
     /// Whether a click outside the open modal closes it (menus, game menu, features, applications, players).
     backdrop_closes: bool,
     /// Design scale: window height / 720.
@@ -124,7 +129,7 @@ enum Layer {
 
 impl Ui {
     pub fn new(theme: Theme) -> Self {
-        Self { theme, hits: vec![], modal_from: None, footer_focus: None, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
+        Self { theme, hits: vec![], modal_from: None, footer_focus: None, help_on: true, help_space: 0.0, backdrop_closes: false, k: 1.0, carousel: 0.0, list_scroll: 0.0, grid_scroll: 0.0, tile_scroll: 0.0, sys_page: 0.0, last_games_system: None, time: 0.0, pad_glow: Vec::new(), apps_list_scroll: 0.0, apps_grid_scroll: 0.0, features_scroll: 0.0, menu_t: 0.0, shown_tab: Tab::Dashboard, tab_from: None, tab_t: 1.0, shown_games: false, fade_t: 1.0, last_games: None, leaving: None, footer_labels: vec![("Back", Footer::Back)] }
     }
 
     pub(crate) fn card(&self, g: &mut Gfx, r: Rect, radius: f32, color: Color) {
@@ -145,6 +150,8 @@ impl Ui {
         let k = self.k;
         self.hits.clear();
         self.footer_focus = model.footer_focus;
+        self.help_on = v.config.menu_help;
+        self.help_space = 0.0;
         self.time += dt;
         g.draw_background();
 

@@ -149,6 +149,8 @@ pub enum MenuAction {
     NextLetter,
     Rescan,
     CycleTheme,
+    /// Show or hide the help line under the menus, everywhere.
+    ToggleHelp,
     SetSystemSort(SortKey),
     OpenSettings(Page),
     Power(PowerAction),
@@ -461,6 +463,8 @@ pub struct PlayersView {
     pub cursor: usize,
     /// The card under the cursor is picked up: ←/→/↑/↓ move it.
     pub grabbed: bool,
+    /// The cursor is on the "Configure keyboard" row under the cards.
+    pub on_keyboard: bool,
 }
 
 /// Cards per row on the Players screen.
@@ -640,12 +644,12 @@ impl Model {
             self.handle_prompt(b, ctx, &mut fx);
             return fx;
         }
+        if let Some(done) = self.handle_footer(b, ctx) {
+            return done;
+        }
         if self.game_menu.is_some() {
             self.handle_game_menu(b, ctx, &mut fx);
             return fx;
-        }
-        if let Some(done) = self.handle_footer(b, ctx) {
-            return done;
         }
         if self.features.is_some() {
             self.handle_features(b, &mut fx);
@@ -673,6 +677,9 @@ impl Model {
 
     /// The buttons under the open modal, in order (the renderer labels them).
     pub fn footer_buttons(&self) -> Vec<Footer> {
+        if self.game_menu.is_some() {
+            return vec![Footer::Back];
+        }
         if let Some(v) = &self.features {
             if v.edit.is_some() || v.picker.is_some() || v.calendar.is_some() {
                 return vec![];
@@ -744,6 +751,10 @@ impl Model {
 
     /// Is the cursor of the top modal on its last (`bottom`) or first item?
     fn at_edge(&self, ctx: &Ctx, bottom: bool) -> bool {
+        if let Some(m) = &self.game_menu {
+            let entries = m.rows.iter().filter(|r| matches!(r, crate::gamemenu::Row::Entry(_))).count();
+            return if bottom { m.cursor + 1 >= entries } else { m.cursor == 0 };
+        }
         if let Some(v) = &self.features {
             return if bottom { v.at_bottom() } else { v.at_top() };
         }
@@ -751,7 +762,10 @@ impl Model {
             return if bottom { s.at_bottom() } else { s.at_top() };
         }
         if let Some(p) = &self.players {
-            return cards::grid_target(p.cursor, ctx.pads.len(), PLAYER_COLS, if bottom { Button::Down } else { Button::Up }).is_none();
+            if bottom {
+                return p.on_keyboard || ctx.pads.is_empty();
+            }
+            return !p.on_keyboard && cards::grid_target(p.cursor, ctx.pads.len(), PLAYER_COLS, Button::Up).is_none() || ctx.pads.is_empty();
         }
         let Some(top) = self.menus.last() else { return false };
         let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
@@ -878,7 +892,10 @@ impl Model {
                 return self.settings_effects(fx);
             }
             Hit::KeyboardConfig => {
-                self.players = None;
+                if let Some(p) = self.players.as_mut() {
+                    p.on_keyboard = true;
+                    p.grabbed = false;
+                }
                 return vec![Effect::ConfigureKeyboard];
             }
             Hit::MsgButton(i) => {
@@ -977,6 +994,23 @@ impl Model {
         let Some(v) = self.players.as_mut() else { return };
         v.cursor = v.cursor.min(n.saturating_sub(1));
         let c = v.cursor;
+        // The keyboard row is a standard list row under the cards.
+        if n == 0 {
+            v.on_keyboard = true;
+        }
+        if v.on_keyboard {
+            match b {
+                Button::Up if n > 0 => v.on_keyboard = false,
+                Button::A => fx.push(Effect::ConfigureKeyboard),
+                Button::B | Button::Start => self.players = None,
+                _ => {}
+            }
+            return;
+        }
+        if b == Button::Down && !v.grabbed && cards::grid_target(c, n, PLAYER_COLS, b).is_none() {
+            v.on_keyboard = true;
+            return;
+        }
         if let Some(t) = cards::grid_target(c, n, PLAYER_COLS, b) {
             if v.grabbed {
                 fx.push(Effect::SwapPlayers { a: c, b: t });
@@ -990,15 +1024,11 @@ impl Model {
             Button::A => {
                 if let Some(p) = ctx.pads.get(c) {
                     fx.push(Effect::ConfigurePad(p.instance));
-                    self.players = None;
                 }
             }
             // Y picks a card up to reorder the players.
             Button::Y if n > 0 => v.grabbed ^= true,
-            Button::X => {
-                fx.push(Effect::ConfigureKeyboard);
-                self.players = None;
-            }
+            Button::X => fx.push(Effect::ConfigureKeyboard),
             Button::B if v.grabbed => v.grabbed = false,
             Button::B | Button::Start => self.players = None,
             _ => {}
@@ -1511,6 +1541,7 @@ impl Model {
                 vec![
                     MenuItem::with("Theme", theme_name, CycleTheme).picks(ChoiceKind::Theme),
                     MenuItem::with("Default view style", config.gamelist_view.label(), CycleViewStyle).picks(ChoiceKind::ViewStyle),
+                    MenuItem::switch("Help texts", config.menu_help, ToggleHelp),
                 ]
             }
             MenuKind::GameOptions => {
@@ -1898,6 +1929,10 @@ impl Model {
                 if matches!(f, Flag::ShowEmpty | Flag::SingleGroups | Flag::HiddenGames) {
                     fx.push(Effect::Rescan);
                 }
+            }
+            MenuAction::ToggleHelp => {
+                ctx.config.menu_help ^= true;
+                fx.push(Effect::SaveConfig);
             }
             MenuAction::NewCollection => {
                 self.menus.clear();
@@ -2310,6 +2345,16 @@ mod tests {
     }
 
     #[test]
+    fn help_texts_are_switched_off_for_every_menu_from_the_frontend_settings() {
+        let mut f = Fx::new();
+        assert!(f.config.menu_help, "on by default");
+        f.press(&[Start, A, Down, Down, A]); // Frontend settings → Help texts
+        assert!(!f.config.menu_help);
+        f.press(&[A]);
+        assert!(f.config.menu_help);
+    }
+
+    #[test]
     fn clicking_the_menu_body_does_nothing() {
         let mut f = Fx::new();
         f.press(&[Start, Down, Down, A]);
@@ -2673,9 +2718,11 @@ mod players_tests {
         run(&mut m, 6, &[Button::Right, Button::Right, Button::Right, Button::Right]);
         assert_eq!(m.players.unwrap().cursor, 3); // end of the first row
         run(&mut m, 6, &[Button::Down]);
-        assert_eq!(m.players.as_ref().unwrap().cursor, 3); // no card below slot 3
-        assert_eq!(m.footer_focus, Some(0), "…so ↓ reaches the Back button");
-        run(&mut m, 6, &[Button::Up, Button::Left, Button::Left, Button::Left, Button::Down]);
+        assert_eq!(m.players.as_ref().unwrap().cursor, 3); // no card below slot 3…
+        assert!(m.players.as_ref().unwrap().on_keyboard, "…so ↓ reaches the keyboard row");
+        run(&mut m, 6, &[Button::Down]);
+        assert_eq!(m.footer_focus, Some(0), "…and past it, the Back button");
+        run(&mut m, 6, &[Button::Up, Button::Up, Button::Left, Button::Left, Button::Left, Button::Down]);
         assert_eq!(m.players.unwrap().cursor, 4);
     }
 
@@ -2696,7 +2743,7 @@ mod players_tests {
         let mut m = open();
         let fx = run(&mut m, 3, &[Button::Right, Button::A]);
         assert_eq!(fx, [Effect::ConfigurePad(1)]);
-        assert!(m.players.is_none());
+        assert!(m.players.is_some(), "the page stays under the mapper");
         let mut m = open();
         let fx = run(&mut m, 3, &[Button::Y, Button::A]);
         assert!(fx.is_empty());
@@ -2706,9 +2753,11 @@ mod players_tests {
     #[test]
     fn x_configures_the_keyboard_even_without_pads() {
         let mut m = open();
-        let fx = run(&mut m, 0, &[Button::X]);
+        let fx = run(&mut m, 0, &[Button::A]);
         assert_eq!(fx, [Effect::ConfigureKeyboard]);
-        assert!(m.players.is_none());
+        assert!(m.players.is_some(), "the page stays under the keyboard setup");
+        let fx = run(&mut m, 2, &[Button::Up, Button::X]);
+        assert_eq!(fx, [Effect::ConfigureKeyboard]);
     }
 
     #[test]

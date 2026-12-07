@@ -3,7 +3,7 @@
 
 use super::widgets::{Focus, Item, Items};
 use super::{Ui, View};
-use crate::geom::{pt, Rect};
+use crate::geom::Rect;
 use crate::gfx::{FontId, Gfx};
 use retrolaunch_core::nav::{Footer, Hit, Model};
 
@@ -26,11 +26,15 @@ impl Ui {
         self.footer_labels = if scraper.is_some() {
             vec![("Back", Footer::Back), ("Scrape now", Footer::Accept)]
         } else if view.meta.is_some() { vec![("Cancel", Footer::Back), ("Scrap", Footer::Scrape), ("Save", Footer::Accept)] } else { vec![("Back", Footer::Back)] };
+        self.dim(g, screen);
+        self.reserve_help(scraper.is_none());
         let panel = if scraper.is_some() {
             self.modal_panel(g, screen, 860.0 * k, 580.0 * k, "", "")
         } else {
             self.modal_panel(g, screen, 860.0 * k, 580.0 * k, &view.title, "")
         };
+        let heading = view.sub.as_deref().unwrap_or(&view.section()).to_uppercase();
+        let well = self.single_group(g, panel, Some(&heading));
         if let Some(menu) = scraper {
             // Tabs like EmulationStation's scraper page: L1/R1 or a click change them.
             let (tw, th, gap) = (170.0 * k, 38.0 * k, 10.0 * k);
@@ -45,10 +49,7 @@ impl Ui {
                 self.hits.push((r, Hit::ScraperTab(i)));
             }
         }
-        let area = Rect::new(panel.x + 26.0 * k, panel.y + 84.0 * k, panel.w - 52.0 * k, panel.h - 84.0 * k - 78.0 * k);
-        // The section's name, as the Start menu titles its sections.
-        g.text_anchored(&view.sub.as_deref().unwrap_or(&view.section()).to_uppercase(), FontId::Bold, 14.0 * k, c.text_dim, pt(area.x - 6.0 * k, panel.y + 66.0 * k), 0.0, 0.5);
-        self.inset(g, Rect::new(area.x - 14.0 * k, area.y - 6.0 * k, area.w + 28.0 * k, area.h + 12.0 * k));
+        let area = Rect::new(well.x + 8.0 * k, well.y + 6.0 * k, well.w - 16.0 * k, well.h - 12.0 * k);
         let vis = view.visible_rows();
         if vis.is_empty() {
             g.text_anchored("No features for this emulator", FontId::Bold, 22.0 * k, c.text_dim, area.center(), 0.5, 0.5);
@@ -74,8 +75,7 @@ impl Ui {
         self.item_list(g, area, &items, Focus { cursor, scroll: &mut scroll, dt }, |p| Hit::Feature(rows_of[p]));
         self.features_scroll = scroll;
         // What the highlighted feature does, under the list.
-        let desc = Rect::new(panel.x + 30.0 * k, panel.bottom() - 70.0 * k, panel.w - 60.0 * k, 54.0 * k);
-        g.text_wrapped(view.description(), FontId::Regular, 15.0 * k, c.text_dim, desc, 2);
+        self.help_line(g, panel, view.description());
         if let Some(kb) = &view.edit {
             self.keyboard_dialog(g, screen, &view.rows[view.cursor].feature.name, kb);
         }

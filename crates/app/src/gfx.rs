@@ -861,6 +861,11 @@ impl Gfx {
     }
 
     pub fn icon(&mut self, icon: Icon, rect: Rect, color: Color) {
+        // Every controller icon is the one of the Controllers menu entry.
+        if icon == Icon::Gamepad {
+            self.svg(crate::svg::Svg::Gamepad, rect, color);
+            return;
+        }
         // Rasterised at the nominal size (see `text`), drawn at the scaled one.
         let px = rect.w.min(rect.h).round() as i32;
         let (rect, color) = (self.fx.rect(rect), self.fx.color(color));

@@ -92,7 +92,8 @@ impl Ui {
                 break;
             }
             let item = (items.get)(pos);
-            let rect = Rect::new(area.x, area.y + (row as f32 - frac) * row_h, area.w, row_h - 3.0 * k);
+            // A strip at the right stays free for the scrollbar.
+            let rect = Rect::new(area.x, area.y + (row as f32 - frac) * row_h, area.w - 18.0 * k, row_h - 3.0 * k);
             let sel = pos == cursor;
             if sel {
                 g.fill_rrect(rect, self.theme.metrics.radius_row * k, c.accent);
@@ -128,7 +129,7 @@ impl Ui {
             self.hits.push((rect.intersect(&area), hit(pos)));
         }
         g.clip(None);
-        self.scrollbar(g, Rect::new(area.right() - 5.0 * k, area.y + 2.0 * k, 4.0 * k, area.h - 4.0 * k), items.len as f32, visible, *scroll, c.text_dim);
+        self.scrollbar(g, Rect::new(area.right() - 9.0 * k, area.y + 2.0 * k, 4.0 * k, area.h - 4.0 * k), items.len as f32, visible, *scroll, c.text_dim);
     }
 
     /// Grid of tiles in `area` (`cols` from [`Ui::grid_columns`]); the cursor tile is
