@@ -6,17 +6,19 @@ use retrolaunch_core::keyboard::{self, Layouts};
 use std::path::PathBuf;
 use std::process::Command;
 
-const PROGRAM: &str = "retrobox-system-settings";
+/// Retrobox's tool, under the name of its source repository or the one it is installed as.
+const PROGRAMS: [&str; 2] = ["retrobox-system-settings", "retrobox-system"];
 
-/// The program, in `PATH`, `~/.local/bin` or `/usr/bin`.
+/// The program, in `PATH`, `~/.local/bin`, `/usr/bin` or Retrobox's own `/opt/retrobox/bin`.
 fn program() -> Option<PathBuf> {
     let home = std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/bin"));
     let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default();
-    path.into_iter().chain(home).chain([PathBuf::from("/usr/bin")]).map(|d| d.join(PROGRAM)).find(|p| p.is_file())
+    let dirs: Vec<PathBuf> = path.into_iter().chain(home).chain([PathBuf::from("/usr/bin"), PathBuf::from("/opt/retrobox/bin")]).collect();
+    PROGRAMS.iter().find_map(|name| dirs.iter().map(|d| d.join(name)).find(|p| p.is_file()))
 }
 
 fn run(args: &[&str]) -> Result<String, String> {
-    let program = program().ok_or_else(|| format!("{PROGRAM} is not installed"))?;
+    let program = program().ok_or_else(|| format!("{} is not installed", PROGRAMS[0]))?;
     let out = Command::new(program).args(args).output().map_err(|e| e.to_string())?;
     let text = String::from_utf8_lossy(&out.stdout).into_owned();
     if out.status.success() {
