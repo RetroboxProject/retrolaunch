@@ -92,6 +92,9 @@ pub struct Config {
     pub gamelist_view: ViewStyle,
     /// A line of help under each menu entry (one switch for the whole program).
     pub menu_help: bool,
+    /// Legacy single ROMs folder: no longer written (each system's folder is its `path` in
+    /// `catalog.ini`); it only seeds those paths. Retrobox's own ROMs folder is set here at start-up.
+    #[serde(skip_serializing)]
     pub roms_dir: PathBuf,
     /// Theme id (`light`, `dark` or a folder in `<config>/themes`).
     pub theme: String,
@@ -130,9 +133,48 @@ impl Default for Config {
     }
 }
 
+/// How the file groups the options: `[global]` for what concerns the launcher as a whole, and one
+/// section per kind of option. (`[paths]` and `[scraper]` are sections of [`Config`] itself.)
+const SECTIONS: &[(&str, &[&str])] = &[
+    ("global", &["retrobox_integration", "launch_command"]),
+    ("appearance", &["theme", "wallpaper", "menu_help"]),
+    ("views", &["apps_view", "gamelist_view"]),
+    ("controllers", &["player_order"]),
+];
+
+/// Moves the options of the grouping sections up to the top level of `table`, where [`Config`]
+/// reads them (keys written at the top level, as older files had them, are accepted too).
+fn flatten(mut table: toml::Table) -> toml::Table {
+    for (section, _) in SECTIONS {
+        if let Some(toml::Value::Table(group)) = table.remove(*section) {
+            for (k, v) in group {
+                table.insert(k, v);
+            }
+        }
+    }
+    table
+}
+
+/// The reverse: every top-level option goes under the section it belongs to (an unknown one under
+/// `[global]`); the sections of [`Config`] itself stay as they are.
+fn nest(table: toml::Table) -> toml::Table {
+    let mut out = toml::Table::new();
+    for (k, v) in table {
+        if matches!(v, toml::Value::Table(_)) {
+            out.insert(k, v);
+            continue;
+        }
+        let section = SECTIONS.iter().find(|(_, keys)| keys.contains(&k.as_str())).map_or("global", |(name, _)| *name);
+        if let toml::Value::Table(group) = out.entry(section).or_insert_with(|| toml::Value::Table(toml::Table::new())) {
+            group.insert(k, v);
+        }
+    }
+    out
+}
+
 impl Config {
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        flatten(text.parse::<toml::Table>()?).try_into()
     }
 
     /// Loads the configuration: `path` plus its drop-ins in `path.d/*.toml`
@@ -140,7 +182,7 @@ impl Config {
     /// returned and written so the user can edit them.
     pub fn load_or_create(path: &Path) -> Self {
         let base = match std::fs::read_to_string(path) {
-            Ok(text) => text.parse::<toml::Table>().unwrap_or_else(|e| {
+            Ok(text) => text.parse::<toml::Table>().map(flatten).unwrap_or_else(|e| {
                 eprintln!("invalid config in {}: {e}; using defaults", path.display());
                 toml::Table::new()
             }),
@@ -156,7 +198,7 @@ impl Config {
     fn from_layers(mut merged: toml::Table, dropins: &[std::path::PathBuf]) -> Self {
         for f in dropins {
             match std::fs::read_to_string(f).map_err(|e| e.to_string()).and_then(|t| t.parse::<toml::Table>().map_err(|e| e.to_string())) {
-                Ok(t) => layers::merge_tables(&mut merged, t),
+                Ok(t) => layers::merge_tables(&mut merged, flatten(t)),
                 Err(e) => eprintln!("invalid config drop-in {}: {e}", f.display()),
             }
         }
@@ -171,8 +213,9 @@ impl Config {
     /// main file. Comments in the file are not preserved.
     pub fn save_changes(&self, path: &Path, loaded: &Config) -> std::io::Result<()> {
         let as_table = |c: &Config| toml::Table::try_from(c).map_err(std::io::Error::other);
-        let mut file = std::fs::read_to_string(path).ok().and_then(|t| t.parse::<toml::Table>().ok()).unwrap_or_default();
+        let mut file = std::fs::read_to_string(path).ok().and_then(|t| t.parse::<toml::Table>().ok()).map(flatten).unwrap_or_default();
         layers::apply_changes(&mut file, &as_table(loaded)?, &as_table(self)?);
+        let file = nest(file);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -183,7 +226,8 @@ impl Config {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
+        let table = toml::Table::try_from(self).map_err(std::io::Error::other)?;
+        let text = toml::to_string_pretty(&nest(table)).map_err(std::io::Error::other)?;
         std::fs::write(path, text)
     }
 }
@@ -197,6 +241,28 @@ mod tests {
         let c = Config::parse("theme = \"light\"").unwrap();
         assert_eq!(c.theme, "light");
         assert_eq!(c.roms_dir, Config::default().roms_dir);
+    }
+
+    #[test]
+    fn options_are_grouped_in_sections() {
+        let dir = std::env::temp_dir().join(format!("rl-cfg-global-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        // An older flat file still reads, and is written back in sections.
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "theme = \"light\"\n[scraper]\nrecent_days = 3\n").unwrap();
+        let loaded = Config::load_or_create(&path);
+        assert_eq!((loaded.theme.as_str(), loaded.scraper.recent_days), ("light", 3));
+        let changed = Config { menu_help: false, ..loaded.clone() };
+        changed.save_changes(&path, &loaded).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let table = text.parse::<toml::Table>().unwrap();
+        let appearance = table.get("appearance").and_then(toml::Value::as_table).expect("[appearance]");
+        assert_eq!(appearance.get("theme").and_then(toml::Value::as_str), Some("light"));
+        assert_eq!(appearance.get("menu_help").and_then(toml::Value::as_bool), Some(false));
+        assert!(table.get("theme").is_none() && table.get("scraper").is_some(), "{text}");
+        assert_eq!(Config::load_or_create(&path), changed);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

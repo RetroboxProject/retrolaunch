@@ -122,9 +122,9 @@ avoids starting the same app twice.
 
 | File (config dir) | Holds | Drop-ins |
 |---|---|---|
-| `config.toml` | launcher-wide options (theme, ROMs folder, `[paths]`…) | `config.toml.d/*.toml` |
+| `config.toml` | options grouped in sections: `[global]` (`retrobox_integration`, `launch_command`), `[appearance]` (`theme`, `wallpaper`, `menu_help`), `[views]` (`apps_view`, `gamelist_view`), `[controllers]` (`player_order`), plus `[paths]` and `[scraper]`; files with the options at the top level still read and are rewritten in sections on the next save | `config.toml.d/*.toml` |
 | `systems.ini` | per-system and per-console settings, groups, collections | `systems.ini.d/*.ini` |
-| `catalog.ini` | the systems without Retrobox: one section per ROMs folder (`fullname`, `manufacturer`, `release`, `type`, `extensions`, `group`, `platform`, `path`); only the folders it declares are shown. Written from the builtin table the first time, then it is the whole catalog | `catalog.ini.d/*.ini` |
+| `catalog.ini` | the systems without Retrobox, as EmulationStation's `es_systems.cfg`: one section per system (`fullname`, `manufacturer`, `release`, `type`, `extensions`, `group`, `platform`, `path`), `path` being that system's ROMs folder (`~/` is the home); there is no single ROMs folder, and only the systems it declares, whose folder exists, are shown. Written from the builtin table the first time (an old `roms_dir` of `config.toml` seeds the paths and is not written again), then it is the whole catalog | `catalog.ini.d/*.ini` |
 | `game_settings.ini` | feature values: shaders, decorations… per scope | `game_settings.ini.d/*.ini` |
 | `es_input.cfg` | controllers | `es_input.cfg.d/*.cfg` (read-only) |
 | `retrobox.ini` (Retrobox's) | | `retrobox.ini.d/*.ini` |

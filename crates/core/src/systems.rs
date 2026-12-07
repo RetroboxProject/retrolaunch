@@ -207,6 +207,15 @@ pub struct SystemInfo {
 }
 
 impl SystemInfo {
+    /// The system's ROMs folder as the launcher's catalog gives it (`~/` expanded).
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        let raw = self.path.as_deref()?;
+        match (raw.strip_prefix("~/"), std::env::var_os("HOME")) {
+            (Some(rest), Some(home)) => Some(std::path::PathBuf::from(home).join(rest)),
+            _ => Some(std::path::PathBuf::from(raw)),
+        }
+    }
+
     /// Default emulator/core: the one flagged `default`, else the first.
     pub fn default_choice(&self) -> Option<(&str, &str)> {
         let emu = self.emulators.iter().find(|e| e.default).or_else(|| self.emulators.first())?;
@@ -280,11 +289,12 @@ impl SystemCatalog {
         c
     }
 
-    /// The catalog as INI text, the format [`SystemCatalog::from_ini`] reads.
-    pub fn to_ini(&self) -> String {
+    /// The catalog as INI text, the format [`SystemCatalog::from_ini`] reads; with `base`, each
+    /// system gets `path = <base>/<name>`.
+    pub fn to_ini(&self, base: Option<&std::path::Path>) -> String {
         let mut infos: Vec<_> = self.systems().collect();
         infos.sort_by(|a, b| a.name.cmp(&b.name));
-        let mut out = String::from("; Systems of the launcher: one section per ROMs folder name.\n; Only the folders listed here are shown. Edit it, or add files in systems.ini.d-style\n; drop-ins (catalog.ini.d/*.ini).\n");
+        let mut out = String::from("; Systems of the launcher: one section per ROMs folder name.\n; `path` is the folder of the system's ROMs (`~/` is the home folder): only the systems listed\n; here, whose folder exists, are shown. Drop-ins go in catalog.ini.d/*.ini.\n");
         for i in infos {
             let kind = match i.hw {
                 HardwareType::Console => "console",
@@ -293,19 +303,22 @@ impl SystemCatalog {
                 HardwareType::Arcade => "arcade",
             };
             out.push_str(&format!("\n[{}]\nfullname = {}\nmanufacturer = {}\nrelease = {}\ntype = {}\nextensions = {}\n", i.name, i.fullname, i.manufacturer, i.release_year, kind, i.extensions.join(" ")));
+            if let Some(base) = base {
+                out.push_str(&format!("path = {}\n", base.join(&i.name).display()));
+            }
         }
         out
     }
 
     /// The launcher's own catalog: `path` (and its `.d/*.ini` drop-ins). The first time, when
-    /// there is none, the file is written from the builtin table so it can be edited; what the
-    /// files say is then the whole catalog.
-    pub fn load_or_seed(path: &std::path::Path) -> Self {
+    /// there is none, the file is written from the builtin table (the ROMs of each system under
+    /// `roms_base`, when it is known) so it can be edited; what the files say is then the whole catalog.
+    pub fn load_or_seed(path: &std::path::Path, roms_base: Option<&std::path::Path>) -> Self {
         if !path.exists() && crate::layers::dropins(path, "ini").is_empty() {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
-            if let Err(e) = std::fs::write(path, Self::builtin().to_ini()) {
+            if let Err(e) = std::fs::write(path, Self::builtin().to_ini(roms_base)) {
                 eprintln!("could not write {}: {e}", path.display());
                 return Self::builtin();
             }
@@ -342,12 +355,13 @@ mod catalog_tests {
     #[test]
     fn the_catalog_round_trips_through_its_ini_file() {
         let builtin = SystemCatalog::builtin();
-        let back = SystemCatalog::from_ini(&crate::ini::IniMap::from_text(&builtin.to_ini()));
+        let back = SystemCatalog::from_ini(&crate::ini::IniMap::from_text(&builtin.to_ini(Some(std::path::Path::new("/roms")))));
         assert_eq!(back.len(), builtin.len());
         let snes = back.get("snes").expect("snes");
         assert_eq!(snes.fullname, "Super Nintendo");
         assert_eq!(snes.hw, HardwareType::Console);
         assert!(snes.extensions.iter().any(|e| e == "sfc"));
+        assert_eq!(snes.folder(), Some(std::path::PathBuf::from("/roms/snes")));
     }
 
     #[test]

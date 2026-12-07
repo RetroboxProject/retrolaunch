@@ -597,7 +597,8 @@ impl State {
             return;
         }
         let (tx, rx) = channel();
-        let dir = self.config.roms_dir.clone();
+        // Retrobox has one ROMs folder; otherwise each system is a folder of its own (`elsewhere`).
+        let dir = self.retrobox_on.then(|| self.config.roms_dir.clone());
         let elsewhere = self.elsewhere.clone();
         let catalog = Arc::clone(&self.catalog);
         // Only folders the catalog declares (Retrobox's YAML, or the launcher's catalog.ini) are systems.
@@ -606,7 +607,7 @@ impl State {
         self.scan_quiet = quiet;
         // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
         std::thread::spawn(move || {
-                let _ = tx.send(retrolaunch_core::scan_roms_with(&dir, &catalog, &elsewhere, known_only));
+                let _ = tx.send(retrolaunch_core::scan_roms_with(dir.as_deref(), &catalog, &elsewhere, known_only));
         });
         self.scan_rx = Some(rx);
     }
@@ -1120,7 +1121,7 @@ pub fn run() -> Result<(), String> {
     }
     // Retrobox integration (changes need a restart): its catalog, roms_dir and hidden systems.
     let retrobox_user = dirs.config.parent().map(|p| p.join("retrobox")).unwrap_or_default();
-    let mut elsewhere: Vec<(String, std::path::PathBuf)> = Vec::new();
+    let elsewhere: Vec<(String, std::path::PathBuf)>;
     let (install, catalog, ignored) = match Install::discover().filter(|_| config.retrobox_integration && platform.retrobox_available()) {
         Some(inst) => {
             let ini = retrobox::Ini::load(std::path::Path::new("/etc/retrobox"), &retrobox_user);
@@ -1131,20 +1132,34 @@ pub fn run() -> Result<(), String> {
             let layers = [inst.systems_dir(), "/etc/retrobox/systems".into(), retrobox_user.join("systems")];
             let mut cat = retrobox::load_catalog(&layers);
             if cat.is_empty() {
-                cat = SystemCatalog::load_or_seed(&catalog_path);
+                cat = SystemCatalog::load_or_seed(&catalog_path, None);
             }
             // Where each system's games really are: its YAML `path`, the PC-game stores' own folder…
-            elsewhere = cat
+            let mut places: Vec<(String, std::path::PathBuf)> = cat
                 .systems()
                 .map(|s| (s.name.clone(), folders.system_dir(&ini, s)))
                 .filter(|(name, dir)| *dir != config.roms_dir.join(name))
                 .collect();
-            elsewhere.sort();
-            config.system_dirs = elsewhere.iter().map(|(_, d)| d.clone()).collect();
+            places.sort();
+            config.system_dirs = places.iter().map(|(_, d)| d.clone()).collect();
+            elsewhere = places;
             (Some(inst), cat, ini.ignored_systems())
         }
         // Without Retrobox the systems are those the launcher's own catalog file declares.
-        None => (None, SystemCatalog::load_or_seed(&catalog_path), Vec::new()),
+        None => {
+            let mut cat = SystemCatalog::load_or_seed(&catalog_path, Some(&config.roms_dir));
+            // A system without a `path` keeps the old convention: a folder of its name in the legacy ROMs folder.
+            let bare: Vec<_> = cat.systems().filter(|s| s.path.is_none()).map(|s| (**s).clone()).collect();
+            for mut info in bare {
+                info.path = Some(config.roms_dir.join(&info.name).to_string_lossy().into_owned());
+                cat.insert(info);
+            }
+            let mut places: Vec<(String, std::path::PathBuf)> = cat.systems().filter_map(|s| Some((s.name.clone(), s.folder()?))).collect();
+            places.sort();
+            config.system_dirs = places.iter().map(|(_, d)| d.clone()).collect();
+            elsewhere = places;
+            (None, cat, Vec::new())
+        }
     };
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("retrolaunch");
     let _ = std::fs::create_dir_all(&runtime_dir);
