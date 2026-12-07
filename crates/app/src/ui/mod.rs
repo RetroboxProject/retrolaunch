@@ -325,7 +325,10 @@ impl Ui {
             }
             Layer::Overlay | Layer::None => {}
         }
-        self.help_bar(g, help_bar, model, v);
+        // The button hints along the bottom edge are the help the "Help texts" setting switches.
+        if self.help_on {
+            self.help_bar(g, help_bar, model, v);
+        }
         if let Some(o) = v.overlay {
             self.overlay(g, screen, o);
         }

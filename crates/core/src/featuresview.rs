@@ -171,6 +171,14 @@ impl FeaturesView {
         self.visible_rows().last().is_none_or(|l| *l <= self.cursor)
     }
 
+    /// Moves the cursor to the first (`!bottom`) or last visible row.
+    pub fn go_to_edge(&mut self, bottom: bool) {
+        let vis = self.visible_rows();
+        if let Some(i) = if bottom { vis.last() } else { vis.first() } {
+            self.cursor = *i;
+        }
+    }
+
     fn first_visible(&self) -> usize {
         self.visible_rows().first().copied().unwrap_or(0)
     }

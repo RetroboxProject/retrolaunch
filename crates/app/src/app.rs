@@ -1156,7 +1156,8 @@ pub fn run() -> Result<(), String> {
         sdl2::hint::set("SDL_QUIT_ON_LAST_WINDOW_CLOSE", "0");
     }
     let mut wb = video.window("RetroLaunch", 1280, 720);
-    wb.position_centered().resizable().allow_highdpi();
+    // Hidden until the first frame is drawn, so no empty black window shows while it starts up.
+    wb.position_centered().resizable().allow_highdpi().hidden();
     if fullscreen || kiosk {
         wb.fullscreen_desktop();
     }
@@ -1308,6 +1309,7 @@ pub fn run() -> Result<(), String> {
 
     // `RL_PERF=1` reports the frames whose drawing is slow.
     let perf_log = std::env::var_os("RL_PERF").is_some();
+    let mut shown = false;
     'main: loop {
         let mut inputs: Vec<Input> = Vec::new();
         for e in events.poll_iter() {
@@ -1546,6 +1548,11 @@ pub fn run() -> Result<(), String> {
             gfx.fill_rrect(crate::geom::Rect::new(0.0, 0.0, w as f32, h as f32), 0.0, retrolaunch_theme::Color::rgba(0, 0, 0, (st.dim * 255.0) as u8));
         }
         gfx.canvas.present();
+        if !std::mem::replace(&mut shown, true) {
+            let window = gfx.canvas.window_mut();
+            window.show();
+            window.raise();
+        }
     }
     Ok(())
 }

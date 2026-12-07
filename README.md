@@ -23,7 +23,7 @@ configurable in `~/.config/retrolaunch/config.toml`).
 
 UI behaviour: only the d-pad/arrows (and the on-screen keyboard) repeat while held; A, Enter, Start
 and clicks act once per press. Every modal has buttons under it (Back/Cancel, Save/Accept) that work
-with the mouse too, and with the d-pad: ↓ past the last item (or ↑ past the first) focuses them, ←/→ choose, A presses, ↑ goes back up. The dock exists only on the Dashboard (Applications on the left, the Start menu, Power); menus pop in from
+with the mouse too, and with the d-pad: ↓ past the last item (or ↑ past the first) focuses the leftmost one, ←/→ choose, A presses; the buttons are items of the menu like any other: ↓ on a button wraps to the first item, ↑ to the last. The dock exists only on the Dashboard (Applications on the left, the Start menu, Power); menus pop in from
 their centre, Dashboard ↔ systems slide and system list ↔ game list fade. Messages go through
 `retrolaunch_core::notify` (stacked notices with optional progress), ready for downloads or
 background-music announcements.
@@ -100,9 +100,9 @@ Every menu and page (Start menu and its submenus, Network/Bluetooth/Audio/Displa
 options, feature pages) is drawn in one frame (`ui/frame.rs`): the card with its title, then a stack of
 groups, each a submenu of its own — a heading above a shaded well that holds its entries — and the
 buttons under the card. Cards form a group, the controls or other rows under them another, titled or
-not; the scrollbar sits in a gutter beside the groups. Only the feature pages (the options read from
-the Retrobox YAML) have a help line; **Frontend settings → Help texts** (`menu_help` in `config.toml`)
-hides it. Controllers keeps "Configure keyboard" as a regular list row under the player cards, and the
+not; the scrollbar sits in a gutter beside the groups. Help comes in two forms: the button hints along the bottom edge and, on the feature pages (the options
+read from the Retrobox YAML), a line describing the highlighted option; **Frontend settings → Help texts**
+(`menu_help` in `config.toml`) hides both. Controllers keeps "Configure keyboard" as a regular list row under the player cards, and the
 page stays open under the mapper. Every controller icon is the Controllers menu entry's one.
 
 ## Applications

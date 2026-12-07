@@ -720,6 +720,21 @@ impl Screen {
         }
     }
 
+    /// Moves the cursor to the first (`!bottom`) or last thing that can be focused.
+    pub fn go_to_edge(&mut self, bottom: bool) {
+        if self.is_card_page() {
+            let (page, _, _) = self.card_layout();
+            self.ctrl = if bottom && !page.controls.is_empty() { Some(page.controls.len() - 1) } else { None };
+        } else {
+            let rows = self.rows();
+            let focusable = |r: &&Row| r.kind != RowKind::Info;
+            let at = if bottom { rows.iter().rposition(|r| focusable(&r)) } else { rows.iter().position(|r| focusable(&r)) };
+            if let Some(i) = at {
+                self.set_cursor(i);
+            }
+        }
+    }
+
     /// Keeps the cursor on a row that does something (after data changes).
     fn settle_cursor(&mut self) {
         // Card pages keep their own cursor: data refreshes (mute, volume…) never move it.

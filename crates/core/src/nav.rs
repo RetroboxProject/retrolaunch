@@ -717,7 +717,7 @@ impl Model {
         vec![]
     }
 
-    /// ↓ past the last item (or ↑ past the first) reaches the modal's buttons; ←/→ choose one, A presses it, ↑/↓ go back to the list.
+    /// ↓ past the last item (or ↑ past the first) reaches the modal's buttons; ←/→ choose one, A presses it, ↓ wraps to the first item and ↑ to the last.
     /// `Some` when the button was consumed here.
     fn handle_footer(&mut self, b: Button, ctx: &mut Ctx) -> Option<Vec<Effect>> {
         let buttons = self.footer_buttons();
@@ -737,8 +737,11 @@ impl Model {
         match b {
             Button::Left => self.footer_focus = Some(i.saturating_sub(1)),
             Button::Right => self.footer_focus = Some((i + 1).min(buttons.len() - 1)),
-            // Back to the list, on the item it was left on.
-            Button::Up | Button::Down => self.footer_focus = None,
+            // The buttons are items of the menu like any other: ↓ goes round to the first one, ↑ back to the last.
+            Button::Up | Button::Down => {
+                self.footer_focus = None;
+                self.go_to_edge(ctx, b == Button::Up);
+            }
             Button::A => {
                 self.footer_focus = None;
                 return Some(self.pointer(Hit::Footer(*buttons.get(i)?), ctx));
@@ -749,6 +752,31 @@ impl Model {
             }
         }
         Some(vec![])
+    }
+
+    /// Puts the cursor of the top modal on its last (`bottom`) or first item.
+    fn go_to_edge(&mut self, ctx: &Ctx, bottom: bool) {
+        if let Some(m) = self.game_menu.as_mut() {
+            let entries = m.rows.iter().filter(|r| matches!(r, crate::gamemenu::Row::Entry(_))).count();
+            m.cursor = if bottom { entries.saturating_sub(1) } else { 0 };
+        } else if let Some(v) = self.features.as_mut() {
+            v.go_to_edge(bottom);
+        } else if let Some(s) = self.settings.as_mut() {
+            s.go_to_edge(bottom);
+        } else if let Some(p) = self.players.as_mut() {
+            // The keyboard row is the last item, under the cards.
+            p.on_keyboard = bottom || ctx.pads.is_empty();
+            p.grabbed = false;
+            if !bottom {
+                p.cursor = 0;
+            }
+        } else if let Some(top) = self.menus.last() {
+            let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
+            let n = self.menu_items(top.kind, &env).len();
+            if let Some(top) = self.menus.last_mut() {
+                top.cursor = if bottom { n.saturating_sub(1) } else { 0 };
+            }
+        }
     }
 
     /// Is the cursor of the top modal on its last (`bottom`) or first item?
@@ -2745,7 +2773,13 @@ mod players_tests {
         assert!(m.players.as_ref().unwrap().on_keyboard, "…so ↓ reaches the keyboard row");
         run(&mut m, 6, &[Button::Down]);
         assert_eq!(m.footer_focus, Some(0), "…and past it, the Back button");
-        run(&mut m, 6, &[Button::Up, Button::Up, Button::Left, Button::Left, Button::Left, Button::Down]);
+        run(&mut m, 6, &[Button::Down]);
+        assert!(m.footer_focus.is_none() && m.players.as_ref().unwrap().cursor == 0 && !m.players.as_ref().unwrap().on_keyboard, "↓ on a button wraps to the first item");
+        run(&mut m, 6, &[Button::Up]);
+        assert_eq!(m.footer_focus, Some(0), "↑ from the first item enters by the leftmost button");
+        run(&mut m, 6, &[Button::Up]);
+        assert!(m.footer_focus.is_none() && m.players.as_ref().unwrap().on_keyboard, "↑ on a button goes back to the last item");
+        run(&mut m, 6, &[Button::Up, Button::Left, Button::Left, Button::Left, Button::Down]);
         assert_eq!(m.players.unwrap().cursor, 4);
     }
 
