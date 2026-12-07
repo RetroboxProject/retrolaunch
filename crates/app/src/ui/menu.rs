@@ -177,7 +177,7 @@ impl Ui {
         let specs: Vec<GroupSpec> = groups.iter().map(|gr| GroupSpec { heading: gr.heading.is_some(), body: gr.rows.len() as f32 * row_h }).collect();
         let total = self.stack_height(&specs);
         let room = if self.footer_labels.is_empty() { 0.0 } else { super::card::FOOTER_H * k };
-        let avail = (screen.h - 40.0 * k - room - self.frame_h(0.0)).max(row_h);
+        let avail = (screen.h * super::frame::MAX_SCREEN_FRACTION - room - self.frame_h(0.0)).max(row_h);
         let w = (640.0 * k).min(screen.w - 40.0 * k);
         let panel = self.modal_panel(g, screen, w, self.frame_h(total.min(avail)), title, "");
         let viewport = self.viewport(panel);

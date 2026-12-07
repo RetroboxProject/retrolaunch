@@ -10,6 +10,8 @@ use retrolaunch_core::nav::{Footer, Hit};
 use retrolaunch_theme::Color;
 
 /// Title and subtitle space above the groups.
+/// The tallest a menu may be (card and buttons together), as a fraction of the screen's height: taller content scrolls.
+pub(super) const MAX_SCREEN_FRACTION: f32 = 0.85;
 const HEAD_H: f32 = 78.0;
 /// Room kept under the groups for a help line (feature pages only).
 pub(super) const HELP_H: f32 = 48.0;
@@ -57,7 +59,7 @@ impl Ui {
         let labels = std::mem::replace(&mut self.footer_labels, vec![("Back", Footer::Back)]);
         let room = if labels.is_empty() { 0.0 } else { FOOTER_H * k };
         let area = Rect::new(screen.x, screen.y, screen.w, screen.h - room);
-        let panel = Rect::from_center(area.center(), w.min(screen.w - 40.0 * k), h.min(area.h - 30.0 * k));
+        let panel = Rect::from_center(area.center(), w.min(screen.w - 40.0 * k), h.min(screen.h * MAX_SCREEN_FRACTION - room));
         self.panel(g, panel, self.theme.metrics.radius_card * k, self.card_fill());
         if !labels.is_empty() {
             self.footer(g, panel, &labels);
@@ -159,7 +161,7 @@ impl Ui {
         let (k, c) = (self.k, self.theme.colors.clone());
         self.dim(g, screen);
         let row_h = 46.0 * k;
-        let visible = ((screen.h - 240.0 * k) / row_h).floor().max(3.0) as usize;
+        let visible = ((screen.h * MAX_SCREEN_FRACTION - 160.0 * k) / row_h).floor().max(3.0) as usize;
         let shown = options.len().min(visible);
         let first = cursor.saturating_sub(shown - 1).min(options.len() - shown);
         self.footer_labels = vec![("Cancel", Footer::Back)];

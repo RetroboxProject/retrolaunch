@@ -23,7 +23,7 @@ impl Ui {
         self.dim(g, screen);
         let rows = s.rows();
         let row_h = 48.0 * k;
-        let max_rows = (((screen.h - 260.0 * k) / row_h).floor() as usize).clamp(3, 10);
+        let max_rows = (((screen.h * super::frame::MAX_SCREEN_FRACTION - 160.0 * k) / row_h).floor() as usize).clamp(3, 10);
         let shown = rows.len().min(max_rows).max(1);
         let w = (680.0 * k).min(screen.w - 40.0 * k);
         // Modal buttons: Cancel/Back, and Apply on the display page (none while a dialog is open).
