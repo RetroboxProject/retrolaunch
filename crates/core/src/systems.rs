@@ -248,6 +248,71 @@ impl SystemCatalog {
         c
     }
 
+    /// Catalog from an INI file (one section per system, named after its ROM folder):
+    /// `fullname`, `manufacturer`, `release`, `type` (console, handheld, computer, arcade),
+    /// `extensions` (separated by spaces or commas), `group`, `platform` and `path`.
+    pub fn from_ini(map: &crate::ini::IniMap) -> Self {
+        let mut c = Self::default();
+        for name in map.sections() {
+            let get = |key: &str| map.get(name, key).map(str::trim).filter(|v| !v.is_empty());
+            let words = |key: &str| -> Vec<String> {
+                get(key).map(|v| v.split([',', ' ']).map(|w| w.trim().trim_start_matches('.').to_lowercase()).filter(|w| !w.is_empty()).collect()).unwrap_or_default()
+            };
+            let hw = match get("type").map(str::to_lowercase).as_deref() {
+                Some("handheld") => HardwareType::Handheld,
+                Some("computer") => HardwareType::Computer,
+                Some("arcade") => HardwareType::Arcade,
+                _ => HardwareType::Console,
+            };
+            c.insert(SystemInfo {
+                name: name.to_string(),
+                fullname: get("fullname").unwrap_or(name).to_string(),
+                manufacturer: get("manufacturer").unwrap_or_default().to_string(),
+                release_year: get("release").and_then(|v| v.parse().ok()).unwrap_or(0),
+                hw,
+                extensions: words("extensions"),
+                emulators: Vec::new(),
+                group: get("group").map(str::to_string),
+                path: get("path").map(str::to_string),
+                platform: get("platform").map(|v| v.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()).unwrap_or_default(),
+            });
+        }
+        c
+    }
+
+    /// The catalog as INI text, the format [`SystemCatalog::from_ini`] reads.
+    pub fn to_ini(&self) -> String {
+        let mut infos: Vec<_> = self.systems().collect();
+        infos.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut out = String::from("; Systems of the launcher: one section per ROMs folder name.\n; Only the folders listed here are shown. Edit it, or add files in systems.ini.d-style\n; drop-ins (catalog.ini.d/*.ini).\n");
+        for i in infos {
+            let kind = match i.hw {
+                HardwareType::Console => "console",
+                HardwareType::Handheld => "handheld",
+                HardwareType::Computer => "computer",
+                HardwareType::Arcade => "arcade",
+            };
+            out.push_str(&format!("\n[{}]\nfullname = {}\nmanufacturer = {}\nrelease = {}\ntype = {}\nextensions = {}\n", i.name, i.fullname, i.manufacturer, i.release_year, kind, i.extensions.join(" ")));
+        }
+        out
+    }
+
+    /// The launcher's own catalog: `path` (and its `.d/*.ini` drop-ins). The first time, when
+    /// there is none, the file is written from the builtin table so it can be edited; what the
+    /// files say is then the whole catalog.
+    pub fn load_or_seed(path: &std::path::Path) -> Self {
+        if !path.exists() && crate::layers::dropins(path, "ini").is_empty() {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = std::fs::write(path, Self::builtin().to_ini()) {
+                eprintln!("could not write {}: {e}", path.display());
+                return Self::builtin();
+            }
+        }
+        Self::from_ini(&crate::ini::IniMap::load_layered(path))
+    }
+
     pub fn insert(&mut self, info: SystemInfo) {
         self.map.insert(info.name.clone(), std::sync::Arc::new(info));
     }
@@ -267,6 +332,32 @@ impl SystemCatalog {
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn the_catalog_round_trips_through_its_ini_file() {
+        let builtin = SystemCatalog::builtin();
+        let back = SystemCatalog::from_ini(&crate::ini::IniMap::from_text(&builtin.to_ini()));
+        assert_eq!(back.len(), builtin.len());
+        let snes = back.get("snes").expect("snes");
+        assert_eq!(snes.fullname, "Super Nintendo");
+        assert_eq!(snes.hw, HardwareType::Console);
+        assert!(snes.extensions.iter().any(|e| e == "sfc"));
+    }
+
+    #[test]
+    fn only_what_the_file_declares_exists() {
+        let c = SystemCatalog::from_ini(&crate::ini::IniMap::from_text("[mine]\nfullname = My box\ntype = handheld\nextensions = .AB, cd\n"));
+        assert_eq!(c.len(), 1);
+        let m = c.get("mine").expect("mine");
+        assert_eq!((m.fullname.as_str(), m.hw), ("My box", HardwareType::Handheld));
+        assert_eq!(m.extensions, ["ab", "cd"]);
+        assert!(c.get("snes").is_none());
     }
 }
 

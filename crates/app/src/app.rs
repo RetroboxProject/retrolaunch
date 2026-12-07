@@ -600,8 +600,8 @@ impl State {
         let dir = self.config.roms_dir.clone();
         let elsewhere = self.elsewhere.clone();
         let catalog = Arc::clone(&self.catalog);
-        // With Retrobox, its YAML decide what a system is: other folders are not shown.
-        let known_only = self.retrobox_on;
+        // Only folders the catalog declares (Retrobox's YAML, or the launcher's catalog.ini) are systems.
+        let known_only = true;
         self.scan_place = self.model.place(&self.systems);
         self.scan_quiet = quiet;
         // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
@@ -1101,6 +1101,7 @@ pub fn run() -> Result<(), String> {
     let dirs = platform.dirs();
     let config_path = dirs.config.join("config.toml");
     let systems_path = dirs.config.join("systems.ini");
+    let catalog_path = dirs.config.join("catalog.ini");
     if let Err(e) = retrolaunch_core::sysconfig::migrate_legacy(&config_path, &systems_path) {
         eprintln!("could not move system settings to {}: {e}", systems_path.display());
     }
@@ -1130,7 +1131,7 @@ pub fn run() -> Result<(), String> {
             let layers = [inst.systems_dir(), "/etc/retrobox/systems".into(), retrobox_user.join("systems")];
             let mut cat = retrobox::load_catalog(&layers);
             if cat.is_empty() {
-                cat = SystemCatalog::builtin();
+                cat = SystemCatalog::load_or_seed(&catalog_path);
             }
             // Where each system's games really are: its YAML `path`, the PC-game stores' own folder…
             elsewhere = cat
@@ -1142,7 +1143,8 @@ pub fn run() -> Result<(), String> {
             config.system_dirs = elsewhere.iter().map(|(_, d)| d.clone()).collect();
             (Some(inst), cat, ini.ignored_systems())
         }
-        None => (None, SystemCatalog::builtin(), Vec::new()),
+        // Without Retrobox the systems are those the launcher's own catalog file declares.
+        None => (None, SystemCatalog::load_or_seed(&catalog_path), Vec::new()),
     };
     let runtime_dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir).join("retrolaunch");
     let _ = std::fs::create_dir_all(&runtime_dir);

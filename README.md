@@ -124,6 +124,7 @@ avoids starting the same app twice.
 |---|---|---|
 | `config.toml` | launcher-wide options (theme, ROMs folder, `[paths]`…) | `config.toml.d/*.toml` |
 | `systems.ini` | per-system and per-console settings, groups, collections | `systems.ini.d/*.ini` |
+| `catalog.ini` | the systems without Retrobox: one section per ROMs folder (`fullname`, `manufacturer`, `release`, `type`, `extensions`, `group`, `platform`, `path`); only the folders it declares are shown. Written from the builtin table the first time, then it is the whole catalog | `catalog.ini.d/*.ini` |
 | `game_settings.ini` | feature values: shaders, decorations… per scope | `game_settings.ini.d/*.ini` |
 | `es_input.cfg` | controllers | `es_input.cfg.d/*.cfg` (read-only) |
 | `retrobox.ini` (Retrobox's) | | `retrobox.ini.d/*.ini` |

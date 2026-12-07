@@ -132,6 +132,13 @@ pub struct IniMap {
 
 impl IniMap {
     /// Merges `text` over what is already there, key by key.
+    /// A map read from text.
+    pub fn from_text(text: &str) -> Self {
+        let mut map = Self::default();
+        map.merge_text(text);
+        map
+    }
+
     pub fn merge_text(&mut self, text: &str) {
         let mut section = String::new();
         for raw in text.lines() {
