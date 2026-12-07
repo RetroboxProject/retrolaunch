@@ -229,17 +229,20 @@ pub fn scan_system_as(path: &Path, id: String, catalog: &SystemCatalog) -> Optio
 
 /// Scans `roms_dir`; returns the systems (even empty ones) sorted by name.
 pub fn scan_roms(roms_dir: &Path, catalog: &SystemCatalog) -> std::io::Result<Vec<System>> {
-    scan_roms_with(roms_dir, catalog, &[])
+    scan_roms_with(roms_dir, catalog, &[], false)
 }
 
 /// Like [`scan_roms`], plus systems whose folder is elsewhere: `elsewhere` holds their `(id, folder)`,
-/// and the folder of the same name under `roms_dir` is then not read.
-pub fn scan_roms_with(roms_dir: &Path, catalog: &SystemCatalog, elsewhere: &[(String, PathBuf)]) -> std::io::Result<Vec<System>> {
+/// and the folder of the same name under `roms_dir` is then not read. With `known_only` (Retrobox's
+/// catalog in use) only the folders named after a system of the catalog are systems: any other
+/// folder (`1G1R`, helper directories…) is not one.
+pub fn scan_roms_with(roms_dir: &Path, catalog: &SystemCatalog, elsewhere: &[(String, PathBuf)], known_only: bool) -> std::io::Result<Vec<System>> {
     let dirs: Vec<(String, PathBuf)> = std::fs::read_dir(roms_dir)?
         .flatten()
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
         .filter(|(name, _)| !elsewhere.iter().any(|(id, _)| id == name))
+        .filter(|(name, _)| !known_only || catalog.get(name).is_some())
         .chain(elsewhere.iter().filter(|(_, d)| d.is_dir()).cloned())
         .collect();
     // Several worker threads: scanning is bound by disk latency.
@@ -275,6 +278,18 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn known_only_leaves_out_folders_the_catalog_does_not_declare() {
+        let root = tmp("known-only");
+        fs::create_dir_all(root.join("nes")).unwrap();
+        fs::create_dir_all(root.join("aaa")).unwrap();
+        let all = scan_roms_with(&root, &SystemCatalog::builtin(), &[], false).unwrap();
+        assert!(all.iter().any(|s| s.id == "aaa"));
+        let known = scan_roms_with(&root, &SystemCatalog::builtin(), &[], true).unwrap();
+        assert_eq!(known.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["nes"]);
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

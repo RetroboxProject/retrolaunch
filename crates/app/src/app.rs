@@ -600,11 +600,13 @@ impl State {
         let dir = self.config.roms_dir.clone();
         let elsewhere = self.elsewhere.clone();
         let catalog = Arc::clone(&self.catalog);
+        // With Retrobox, its YAML decide what a system is: other folders are not shown.
+        let known_only = self.retrobox_on;
         self.scan_place = self.model.place(&self.systems);
         self.scan_quiet = quiet;
         // On slow disks (NTFS/FUSE) scanning must not freeze the UI.
         std::thread::spawn(move || {
-                let _ = tx.send(retrolaunch_core::scan_roms_with(&dir, &catalog, &elsewhere));
+                let _ = tx.send(retrolaunch_core::scan_roms_with(&dir, &catalog, &elsewhere, known_only));
         });
         self.scan_rx = Some(rx);
     }
