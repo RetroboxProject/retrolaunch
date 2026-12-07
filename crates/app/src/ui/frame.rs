@@ -33,6 +33,13 @@ pub(super) struct Placed {
 }
 
 impl Ui {
+    /// The menu card's own colour: a step darker than the wells it holds (which use the surface colour).
+    pub(super) fn card_fill(&self) -> Color {
+        let c = &self.theme.colors;
+        let black = Color { r: 0, g: 0, b: 0, a: 255 };
+        Color { a: 255, ..c.surface }.lerp(black, if self.theme.meta.dark { 0.16 } else { 0.07 })
+    }
+
     /// Dims the page under a modal.
     pub(super) fn dim(&self, g: &mut Gfx, screen: Rect) {
         g.fill_rrect(screen, 0.0, self.theme.colors.overlay);
@@ -51,7 +58,7 @@ impl Ui {
         let room = if labels.is_empty() { 0.0 } else { FOOTER_H * k };
         let area = Rect::new(screen.x, screen.y, screen.w, screen.h - room);
         let panel = Rect::from_center(area.center(), w.min(screen.w - 40.0 * k), h.min(area.h - 30.0 * k));
-        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
+        self.panel(g, panel, self.theme.metrics.radius_card * k, self.card_fill());
         if !labels.is_empty() {
             self.footer(g, panel, &labels);
         }

@@ -143,7 +143,7 @@ impl Ui {
         let n = buttons.len() as f32;
         // The buttons belong to the card: it grows to hold them.
         let radius = self.theme.metrics.radius_card * k;
-        let body = Color { a: 255, ..c.surface };
+        let body = self.card_fill();
         // A square strip over the panel's rounded bottom corners, then the extension below it.
         g.fill_rrect(Rect::new(panel.x, panel.bottom() - radius, panel.w, radius), 0.0, body);
         let ext = Rect::new(panel.x, panel.bottom() - radius, panel.w, radius + FOOTER_H * k - 4.0 * k);

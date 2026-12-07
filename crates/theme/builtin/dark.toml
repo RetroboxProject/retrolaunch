@@ -1,4 +1,4 @@
-# Dark theme (Cocoon style): charcoal with a subtle pattern, light pills.
+# Dark theme (KDE Breeze Dark style): bluish-grey surfaces, light text.
 [meta]
 name = "Oscuro"
 author = "RetroLaunch"
@@ -6,19 +6,19 @@ license = "MIT"
 dark = true
 
 [colors]
-bg_top = "#23262c"
-bg_bottom = "#14161a"
-pattern = "#ffffff0b"
-surface = "#f4f6f5f2"
-surface_alt = "#dde4e1"
-text = "#2c3a3a"
-text_dim = "#7a8c88"
-on_bg = "#eef2f1"
-on_bg_dim = "#8d99a0"
+bg_top = "#2a2e32"
+bg_bottom = "#1b1e20"
+pattern = "#ffffff08"
+surface = "#31363bf2"
+surface_alt = "#3b4045"
+text = "#eff0f1"
+text_dim = "#9ea3a8"
+on_bg = "#eff0f1"
+on_bg_dim = "#a4a9ae"
 accent = "#2fbf94"
 accent_text = "#ffffff"
 overlay = "#000000a0"
-shadow = "#00000070"
+shadow = "#00000090"
 tile_text = "#ffffff"
 tile_palette = ["#f26d8a", "#f6a23c", "#f4c43a", "#4fcf9b", "#5aa5f0", "#9b7bea", "#ec6fc4", "#45c4d6"]
 

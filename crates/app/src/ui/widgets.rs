@@ -53,9 +53,9 @@ impl Ui {
         (((width + gap) / (TILE_WANT * self.k + gap)).floor() as usize).max(1)
     }
 
-    /// The slightly shaded well that holds a menu's options, one step off the card's own colour.
+    /// The well that holds a menu's options: the surface colour, one step lighter than the card.
     pub(super) fn inset(&self, g: &mut Gfx, r: Rect) {
-        g.fill_rrect(r, self.theme.metrics.radius_card * 0.6 * self.k, self.theme.colors.text.with_alpha_mul(0.06));
+        g.fill_rrect(r, self.theme.metrics.radius_card * 0.6 * self.k, Color { a: 255, ..self.theme.colors.surface });
     }
 
     /// A thin scrollbar along `track` (vertical when it is taller than wide): `offset` into `total`,
