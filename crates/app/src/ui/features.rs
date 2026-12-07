@@ -29,7 +29,7 @@ impl Ui {
         let panel = if scraper.is_some() {
             self.modal_panel(g, screen, 860.0 * k, 580.0 * k, "", "")
         } else {
-            self.modal_panel(g, screen, 860.0 * k, 580.0 * k, &view.title, view.sub.as_deref().unwrap_or(&view.section()))
+            self.modal_panel(g, screen, 860.0 * k, 580.0 * k, &view.title, "")
         };
         if let Some(menu) = scraper {
             // Tabs like EmulationStation's scraper page: L1/R1 or a click change them.
@@ -44,9 +44,11 @@ impl Ui {
                 g.text_fit(name, FontId::Bold, 16.0 * k, if on { c.accent_text } else { c.text }, r.shrink_xy(8.0 * k, 0.0), 0.5);
                 self.hits.push((r, Hit::ScraperTab(i)));
             }
-            g.text_anchored(view.sub.as_deref().unwrap_or(&view.section()), FontId::Regular, 15.0 * k, c.text_dim, pt(panel.center().x, panel.y + 74.0 * k), 0.5, 0.5);
         }
         let area = Rect::new(panel.x + 26.0 * k, panel.y + 84.0 * k, panel.w - 52.0 * k, panel.h - 84.0 * k - 78.0 * k);
+        // The section's name, as the Start menu titles its sections.
+        g.text_anchored(&view.sub.as_deref().unwrap_or(&view.section()).to_uppercase(), FontId::Bold, 14.0 * k, c.text_dim, pt(area.x - 6.0 * k, panel.y + 66.0 * k), 0.0, 0.5);
+        self.inset(g, Rect::new(area.x - 14.0 * k, area.y - 6.0 * k, area.w + 28.0 * k, area.h + 12.0 * k));
         let vis = view.visible_rows();
         if vis.is_empty() {
             g.text_anchored("No features for this emulator", FontId::Bold, 22.0 * k, c.text_dim, area.center(), 0.5, 0.5);

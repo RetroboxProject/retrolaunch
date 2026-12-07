@@ -154,14 +154,10 @@ impl Ui {
         for (i, (label, which)) in buttons.iter().enumerate() {
             let r = Rect::new(x, panel.bottom() + 12.0 * k, bw, 40.0 * k);
             x += bw + gap;
-            let primary = *which == Footer::Accept;
+            // All buttons look alike: the accent is only for what has the focus, never a default.
             let focused = self.footer_focus == Some(i);
-            let filled = primary || focused;
-            g.fill_rrect(r, r.h / 2.0, if filled { c.accent } else { c.text_dim.with_alpha_mul(0.18) });
-            if focused && primary {
-                g.stroke_rrect(r.expand(3.0 * k), r.h / 2.0 + 3.0 * k, 3.0 * k, c.text);
-            }
-            g.text_fit(label, FontId::Bold, 17.0 * k, if filled { c.accent_text } else { c.text }, r.shrink_xy(10.0 * k, 0.0), 0.5);
+            g.fill_rrect(r, r.h / 2.0, if focused { c.accent } else { c.text_dim.with_alpha_mul(0.18) });
+            g.text_fit(label, FontId::Bold, 17.0 * k, if focused { c.accent_text } else { c.text }, r.shrink_xy(10.0 * k, 0.0), 0.5);
             self.hits.push((r, Hit::Footer(*which)));
         }
     }
@@ -179,6 +175,7 @@ impl Ui {
         let panel = Rect::from_center(area.center(), (560.0 * k).min(screen.w - 40.0 * k), h);
         self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         g.text_anchored(title, FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 34.0 * k), 0.5, 0.5);
+        self.inset(g, Rect::new(panel.x + 8.0 * k, panel.y + 62.0 * k, panel.w - 16.0 * k, shown as f32 * row_h + 4.0 * k));
         for (n, i) in (first..first + shown).enumerate() {
             let r = Rect::new(panel.x + 14.0 * k, panel.y + 66.0 * k + n as f32 * row_h, panel.w - 28.0 * k, row_h - 4.0 * k);
             if i == cursor {
@@ -187,6 +184,7 @@ impl Ui {
             g.text_fit(&options[i], FontId::Regular, 19.0 * k, if i == cursor { c.accent_text } else { c.text }, r.shrink_xy(18.0 * k, 0.0), 0.0);
             self.hits.push((r, Hit::FeaturePick(i)));
         }
+        self.scrollbar(g, Rect::new(panel.right() - 10.0 * k, panel.y + 66.0 * k, 4.0 * k, shown as f32 * row_h - 4.0 * k), options.len() as f32, shown as f32, first as f32, c.text_dim);
         self.footer(g, panel, &[("Cancel", Footer::Back)]);
     }
 
@@ -225,6 +223,8 @@ impl Ui {
         if first + shown < n {
             g.icon(Icon::ChevronRight, Rect::from_center(pt(area.right() - 10.0 * k, area.center().y), 22.0 * k, 22.0 * k), c.text_dim);
         }
+        let track = Rect::from_center(pt(area.center().x, y + CARD_H * k + 12.0 * k), (area.w * 0.4).min(260.0 * k), 4.0 * k);
+        self.scrollbar(g, track, n as f32, shown as f32, first as f32, c.text_dim);
         (0..shown).map(|j| (first + j, Rect::new(x0 + j as f32 * (cw + gap), y, cw, CARD_H * k))).collect()
     }
 }

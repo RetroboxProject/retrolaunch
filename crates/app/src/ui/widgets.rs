@@ -53,6 +53,27 @@ impl Ui {
         (((width + gap) / (TILE_WANT * self.k + gap)).floor() as usize).max(1)
     }
 
+    /// The slightly shaded well that holds a menu's options, one step off the card's own colour.
+    pub(super) fn inset(&self, g: &mut Gfx, r: Rect) {
+        g.fill_rrect(r, self.theme.metrics.radius_card * 0.6 * self.k, self.theme.colors.text.with_alpha_mul(0.06));
+    }
+
+    /// A thin scrollbar along `track` (vertical when it is taller than wide): `offset` into `total`,
+    /// `view` of which is visible, all in the same unit. Nothing is drawn when everything fits.
+    pub(super) fn scrollbar(&self, g: &mut Gfx, track: Rect, total: f32, view: f32, offset: f32, color: Color) {
+        if total <= view + 0.01 || view <= 0.0 {
+            return;
+        }
+        let vertical = track.h > track.w;
+        let len = if vertical { track.h } else { track.w };
+        let thumb = (len * view / total).clamp(24.0 * self.k, len);
+        let at = (len - thumb) * (offset / (total - view)).clamp(0.0, 1.0);
+        let thick = if vertical { track.w } else { track.h };
+        g.fill_rrect(track, thick / 2.0, color.with_alpha_mul(0.18));
+        let bar = if vertical { Rect::new(track.x, track.y + at, track.w, thumb) } else { Rect::new(track.x + at, track.y, thumb, track.h) };
+        g.fill_rrect(bar, thick / 2.0, color.with_alpha_mul(0.6));
+    }
+
     /// Scrolling list of rows inside `area`; the cursor row is highlighted.
     /// `scroll` is the caller's smoothed first row. Rows register `hit(index)`.
     pub(super) fn item_list(&mut self, g: &mut Gfx, area: Rect, items: &Items, view: Focus, hit: impl Fn(usize) -> Hit) {
@@ -107,6 +128,7 @@ impl Ui {
             self.hits.push((rect.intersect(&area), hit(pos)));
         }
         g.clip(None);
+        self.scrollbar(g, Rect::new(area.right() - 5.0 * k, area.y + 2.0 * k, 4.0 * k, area.h - 4.0 * k), items.len as f32, visible, *scroll, c.text_dim);
     }
 
     /// Grid of tiles in `area` (`cols` from [`Ui::grid_columns`]); the cursor tile is
@@ -148,6 +170,8 @@ impl Ui {
             self.item_tile(g, &(items.get)(pos), rect.scale_about_center(1.07), radius * 1.07, true, label_h * 1.07);
         }
         g.clip(None);
+        let c = self.theme.colors.clone();
+        self.scrollbar(g, Rect::new(area.right() + 5.0 * k, area.y, 4.0 * k, area.h), rows as f32, visible, *scroll, c.on_bg_dim);
     }
 
     fn item_tile(&self, g: &mut Gfx, item: &Item, rect: Rect, radius: f32, selected: bool, label_h: f32) {

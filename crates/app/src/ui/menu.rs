@@ -141,7 +141,7 @@ impl Ui {
         let first_level = model.menus.len() == 1 && top.kind == MenuKind::Main;
         let room = if first_level { 0.0 } else { super::card::FOOTER_H * k };
         let panel = Rect::from_center(Rect::new(screen.x, screen.y, screen.w, screen.h - room).center(), w, h);
-        self.panel(g, panel, self.theme.metrics.radius_card * k, c.surface);
+        self.panel(g, panel, self.theme.metrics.radius_card * k, Color { a: 255, ..c.surface });
         let back = if matches!(top.kind, MenuKind::Choice(_)) { "Cancel" } else { "Back" };
         // The Start menu itself has no Back button: Start, B or a click outside close it.
         if !first_level {
@@ -149,6 +149,7 @@ impl Ui {
         }
         g.text_anchored(&Model::menu_title(top.kind), FontId::Bold, 19.0 * k, c.text_dim, pt(panel.center().x, panel.y + 36.0 * k), 0.5, 0.5);
         let clip = Rect::new(panel.x, panel.y + head, panel.w, h - head - foot);
+        self.inset(g, Rect::new(panel.x + 8.0 * k, clip.y - 4.0 * k, panel.w - 16.0 * k, clip.h + 8.0 * k));
         let mut y = panel.y + head - scroll;
         for (i, it) in items.iter().enumerate() {
             let mut rect_y = y;
@@ -191,5 +192,6 @@ impl Ui {
             }
             self.hits.push((rect, Hit::MenuItem(i)));
         }
+        self.scrollbar(g, Rect::new(panel.right() - 11.0 * k, clip.y + 2.0 * k, 4.0 * k, clip.h - 4.0 * k), total, avail, scroll, c.text_dim);
     }
 }

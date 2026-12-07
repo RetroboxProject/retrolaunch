@@ -34,6 +34,7 @@ impl Ui {
         if let Some(b) = s.busy() {
             g.text_anchored(b, FontId::Regular, 14.0 * k, c.text_dim, pt(panel.right() - 22.0 * k, panel.y + 34.0 * k), 1.0, 0.5);
         }
+        self.inset(g, Rect::new(panel.x + 8.0 * k, panel.y + head - 4.0 * k, panel.w - 16.0 * k, shown as f32 * row_h + 4.0 * k));
         let cursor = s.cursor().min(rows.len().saturating_sub(1));
         let first = cursor.saturating_sub(shown / 2).min(rows.len().saturating_sub(shown));
         if rows.is_empty() {

@@ -77,7 +77,7 @@ pub trait DisplayService: Send + Sync {
     fn apply(&self, output: &str, mode: &str) -> ServiceResult<()>;
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Domain {
     Network,
     Bluetooth,

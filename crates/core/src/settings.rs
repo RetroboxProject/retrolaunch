@@ -699,6 +699,16 @@ impl Screen {
         }
     }
 
+    /// Is the cursor on the first thing that can be focused (so ↑ goes on to the modal's buttons)?
+    pub fn at_top(&self) -> bool {
+        if self.is_card_page() {
+            self.ctrl.is_none()
+        } else {
+            let rows = self.rows();
+            !rows.iter().take(self.cursor()).any(|r| r.kind != RowKind::Info)
+        }
+    }
+
     /// Is the cursor on the last thing that can be focused (so ↓ goes on to the modal's buttons)?
     pub fn at_bottom(&self) -> bool {
         if self.is_card_page() {

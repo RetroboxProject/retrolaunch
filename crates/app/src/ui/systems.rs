@@ -166,5 +166,8 @@ impl Ui {
             }
             self.hits.push((rect, Hit::System(i)));
         }
+        let on_bg = self.theme.colors.on_bg_dim;
+        let track = Rect::from_center(pt(area.center().x, area.bottom() - 2.0 * k), area.w * 0.4, 4.0 * k);
+        self.scrollbar(g, track, n as f32, 1.0, self.carousel.min(n as f32 - 1.0), on_bg);
     }
 }

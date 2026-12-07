@@ -62,6 +62,7 @@ impl Ui {
         g.text_fit("Back", FontId::Bold, 17.0 * k, c.text, back.shrink_xy(10.0 * k, 0.0), 0.5);
         self.hits.push((back, Hit::Footer(Footer::Back)));
         let area = Rect::new(panel.x, head.bottom() + 16.0 * k, panel.w, panel.bottom() - head.bottom() - 82.0 * k);
+        self.inset(g, area);
         let sel_bottom = placed.iter().find(|(_, _, n)| *n == Some(menu.cursor)).map_or(0.0, |(y, h, _)| y + h);
         let offset = (sel_bottom - area.h).max(0.0);
         g.clip(Some(area));
@@ -72,7 +73,8 @@ impl Ui {
             }
             match row {
                 Row::Header(h) => {
-                    g.text_anchored(h, FontId::Bold, 20.0 * k, c.text, pt(rect.x + 12.0 * k, rect.center().y + 6.0 * k), 0.0, 0.5);
+                    // Same look as the section titles of the Start menu.
+                    g.text_anchored(h, FontId::Bold, 14.0 * k, c.text_dim, pt(rect.x + 12.0 * k, rect.y + rect.h * 0.62), 0.0, 0.5);
                 }
                 Row::Entry(e) => {
                     let selected = n == Some(menu.cursor);
@@ -93,5 +95,6 @@ impl Ui {
             }
         }
         g.clip(None);
+        self.scrollbar(g, Rect::new(panel.right() - 9.0 * k, area.y + 2.0 * k, 4.0 * k, area.h - 4.0 * k), y, area.h, offset, c.text_dim);
     }
 }

@@ -1180,13 +1180,27 @@ pub fn run() -> Result<(), String> {
     let (reply_tx, reply_rx) = channel::<Reply>();
     let (caps_tx, caps_rx) = channel::<Capabilities>();
     std::thread::spawn(move || {
-        let services = CurrentPlatform.services();
+        let services = std::sync::Arc::new(CurrentPlatform.services());
         if caps_tx.send(services.capabilities()).is_err() {
             return;
         }
-        // Requests run one at a time, in order, so replies never overtake each other.
+        // One lane per service: requests of a service run in order (replies never overtake each other),
+        // but a slow Wi-Fi or Bluetooth scan no longer holds up the audio and display pages.
+        let mut lanes: std::collections::HashMap<retrolaunch_core::services::Domain, Sender<Request>> = std::collections::HashMap::new();
         for req in req_rx {
-            if reply_tx.send(services.execute(req)).is_err() {
+            let lane = lanes.entry(req.domain()).or_insert_with(|| {
+                let (tx, rx) = channel::<Request>();
+                let (services, reply_tx) = (services.clone(), reply_tx.clone());
+                std::thread::spawn(move || {
+                    for req in rx {
+                        if reply_tx.send(services.execute(req)).is_err() {
+                            break;
+                        }
+                    }
+                });
+                tx
+            });
+            if lane.send(req).is_err() {
                 break;
             }
         }

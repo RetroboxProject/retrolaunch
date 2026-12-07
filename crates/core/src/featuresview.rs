@@ -161,6 +161,11 @@ impl FeaturesView {
         (0..self.rows.len()).filter(|i| self.is_visible(*i)).collect()
     }
 
+    /// Is the cursor on the first visible row?
+    pub fn at_top(&self) -> bool {
+        self.visible_rows().first().is_none_or(|f| *f >= self.cursor)
+    }
+
     /// Is the cursor on the last visible row?
     pub fn at_bottom(&self) -> bool {
         self.visible_rows().last().is_none_or(|l| *l <= self.cursor)

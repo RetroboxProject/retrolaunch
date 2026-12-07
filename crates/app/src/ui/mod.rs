@@ -352,7 +352,14 @@ impl Ui {
         if r.w * r.h > 0.35 * (w * h) as f32 {
             return;
         }
-        let radius = self.theme.metrics.radius_row * self.k;
+        // The highlight follows the shape of what it covers.
+        let (m, k) = (&self.theme.metrics, self.k);
+        let radius = match hit {
+            Hit::Card(_) | Hit::Player(_) | Hit::Tile(_) | Hit::System(_) => m.radius_tile * k,
+            Hit::Game(_) | Hit::App(_) if r.h > 100.0 * k => m.radius_card * 0.8 * k,
+            Hit::Footer(_) | Hit::Tab(_) | Hit::ScraperTab(_) | Hit::Dock(_) | Hit::KeyboardConfig | Hit::Answer(_) | Hit::MsgButton(_) => r.h / 2.0,
+            _ => m.radius_row * k,
+        };
         let accent = self.theme.colors.accent;
         g.fill_rrect(r, radius, accent.with_alpha_mul(if down { 0.45 } else { 0.22 }));
     }
@@ -419,6 +426,9 @@ impl Ui {
             }
             self.hits.push((rect.intersect(&r), Hit::Tile(i)));
         }
+        let total = cells.iter().map(|c| pos(c).right() - r.x).fold(0.0, f32::max);
+        let on_bg = self.theme.colors.on_bg_dim;
+        self.scrollbar(g, Rect::new(r.x, r.bottom() + 6.0 * k, r.w, 4.0 * k), total, r.w, -self.tile_scroll, on_bg);
     }
 
     fn analog_clock(&self, g: &mut Gfx, rect: Rect, now: chrono::DateTime<chrono::Local>, col: Color) {

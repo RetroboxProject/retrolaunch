@@ -708,13 +708,18 @@ impl Model {
         vec![]
     }
 
-    /// ↓ past the last item reaches the modal's buttons; ←/→ choose one, A presses it, ↑ goes back up.
+    /// ↓ past the last item (or ↑ past the first) reaches the modal's buttons; ←/→ choose one, A presses it, ↑/↓ go back to the list.
     /// `Some` when the button was consumed here.
     fn handle_footer(&mut self, b: Button, ctx: &mut Ctx) -> Option<Vec<Effect>> {
         let buttons = self.footer_buttons();
         let Some(i) = self.footer_focus.filter(|_| !buttons.is_empty()) else {
             self.footer_focus = None;
-            if b == Button::Down && !buttons.is_empty() && self.at_bottom(ctx) {
+            let edge = match b {
+                Button::Down => self.at_edge(ctx, true),
+                Button::Up => self.at_edge(ctx, false),
+                _ => false,
+            };
+            if edge && !buttons.is_empty() {
                 self.footer_focus = Some(0);
                 return Some(vec![]);
             }
@@ -723,8 +728,8 @@ impl Model {
         match b {
             Button::Left => self.footer_focus = Some(i.saturating_sub(1)),
             Button::Right => self.footer_focus = Some((i + 1).min(buttons.len() - 1)),
-            Button::Up => self.footer_focus = None,
-            Button::Down => {}
+            // Back to the list, on the item it was left on.
+            Button::Up | Button::Down => self.footer_focus = None,
             Button::A => {
                 self.footer_focus = None;
                 return Some(self.pointer(Hit::Footer(*buttons.get(i)?), ctx));
@@ -737,20 +742,20 @@ impl Model {
         Some(vec![])
     }
 
-    /// Is the cursor of the top modal on its last item?
-    fn at_bottom(&self, ctx: &Ctx) -> bool {
+    /// Is the cursor of the top modal on its last (`bottom`) or first item?
+    fn at_edge(&self, ctx: &Ctx, bottom: bool) -> bool {
         if let Some(v) = &self.features {
-            return v.at_bottom();
+            return if bottom { v.at_bottom() } else { v.at_top() };
         }
         if let Some(s) = &self.settings {
-            return s.at_bottom();
+            return if bottom { s.at_bottom() } else { s.at_top() };
         }
         if let Some(p) = &self.players {
-            return cards::grid_target(p.cursor, ctx.pads.len(), PLAYER_COLS, Button::Down).is_none();
+            return cards::grid_target(p.cursor, ctx.pads.len(), PLAYER_COLS, if bottom { Button::Down } else { Button::Up }).is_none();
         }
         let Some(top) = self.menus.last() else { return false };
         let env = MenuEnv { config: ctx.config, power: ctx.power, retrobox: ctx.retrobox_available, themes: ctx.themes, systems: ctx.systems, pads: ctx.pads, caps: ctx.caps };
-        top.cursor + 1 >= self.menu_items(top.kind, &env).len()
+        if bottom { top.cursor + 1 >= self.menu_items(top.kind, &env).len() } else { top.cursor == 0 }
     }
 
     /// Mouse / touch. Selecting an already selected item activates it.
@@ -2283,20 +2288,23 @@ mod tests {
     }
 
     #[test]
-    fn the_buttons_under_a_menu_are_reached_with_down_and_pressed_with_a() {
+    fn the_buttons_under_a_menu_are_reached_with_down_or_up_and_pressed_with_a() {
         let mut f = Fx::new();
         f.press(&[Start, Down, Down, A]); // Collections
         assert_eq!(f.model.menus.len(), 2);
-        let n = 30; // more than the menu has: the last ↓ lands on the button
-        for _ in 0..n {
+        // ↑ on the first item reaches Back; ↓ returns to the list.
+        f.press(&[Up]);
+        assert_eq!(f.model.footer_focus, Some(0));
+        f.press(&[Down]);
+        assert_eq!(f.model.footer_focus, None);
+        // ↓ past the last item reaches it too.
+        for _ in 0..30 {
             f.press(&[Down]);
+            if f.model.footer_focus.is_some() {
+                break;
+            }
         }
         assert_eq!(f.model.footer_focus, Some(0), "past the last item the Back button is focused");
-        f.press(&[Up]);
-        assert_eq!(f.model.footer_focus, None);
-        for _ in 0..n {
-            f.press(&[Down]);
-        }
         f.press(&[A]);
         assert_eq!(f.model.menus.len(), 1, "A on Back goes back one level");
     }
